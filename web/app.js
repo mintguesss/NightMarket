@@ -514,6 +514,7 @@ async function loadKline(keepRange = false) {
     state.bars = sanitizeBars(bars, P.agg || STEP_OF[P.interval]); state.lastVol = q?.volume ?? null; bars = state.bars;
     if (!keepRange) allCharts.forEach((c) => c.priceScale('right').applyOptions({ autoScale: true })); // 換股或換週期時恢復自動縮放，避免價格軸被拖動後K棒跑出畫面
     state.prev = P.line ? (state.period === 'tick' ? q?.prev ?? d.prev : d.prev) : null;
+    applyMainPct(); // 換股後百分比的基準（昨收）跟著換
     if (keepRange) softRender(); else rerender(false);
     updateAuto();
     if (!keepRange) {
@@ -1400,12 +1401,21 @@ function toggleFullscreen(el) {
 }));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('pseudo-fs')) toggleFullscreen(); });
 $('#chartFsBtn').addEventListener('click', () => toggleFullscreen($('#viewChart')));
-// 價格軸：價格 / 漲跌百分比（以畫面最左邊那根 K 棒為 0%）。主圖與多圖共用同一個設定
+// 價格軸：價格 / 漲跌百分比。百分比以「昨收」為 0%，跟報價的漲跌幅一致
+// （圖表套件內建的百分比模式是以畫面最左邊那根 K 棒為 0%，開盤跳空大漲時會只顯示開盤後的漲幅）。
+// 拿不到昨收才退回內建模式。主圖與多圖共用同一個設定
 state.pctAxis = store.get('tw.pctAxis', false);
+function applyChartPct(chart, base, last) {
+  const on = state.pctAxis && base > 0, dp = last != null && pxDp(last) === 0 ? 0 : 2; // 圖表套件不能把格式函式設回「無」，關掉時換成一般價格格式
+  chart.applyOptions({ localization: { priceFormatter: on ? (p) => { const v = (p / base - 1) * 100; return (v > 0.0005 ? '+' : '') + v.toFixed(2) + '%'; } : (p) => p.toFixed(dp) } });
+  chart.priceScale('right').applyOptions({ mode: state.pctAxis && !on ? LightweightCharts.PriceScaleMode.Percentage : LightweightCharts.PriceScaleMode.Normal });
+}
+const pctBaseOf = (code) => state.quotes[code]?.prev || null;
+function applyMainPct() { applyChartPct(mainChart, pctBaseOf(state.code) || state.prev, state.bars.at(-1)?.c); }
 function applyPctAxis() {
-  mainChart.priceScale('right').applyOptions({ mode: state.pctAxis ? LightweightCharts.PriceScaleMode.Percentage : LightweightCharts.PriceScaleMode.Normal });
+  applyMainPct();
   $('#pctBtn').classList.toggle('active', state.pctAxis); $('#mtPct')?.classList.toggle('active', state.pctAxis);
-  if (typeof mtState !== 'undefined') mtState.charts.forEach((m) => m?.chart.priceScale('right').applyOptions({ mode: state.pctAxis ? 2 : 0 }));
+  if (typeof mtState !== 'undefined') mtState.charts.forEach((m) => m && applyChartPct(m.chart, pctBaseOf(m.code), m.bars?.at(-1)?.c));
   setTimeout(() => draw.redraw(), 30);
 }
 function togglePctAxis() { state.pctAxis = !state.pctAxis; store.set('tw.pctAxis', state.pctAxis); applyPctAxis(); toast(state.pctAxis ? '價格軸：漲跌百分比' : '價格軸：價格'); }

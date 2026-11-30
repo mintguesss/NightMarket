@@ -369,7 +369,7 @@ PAGES.multi = {
     $('#mtGrid').style.gridTemplateColumns = `repeat(${cols}, 1fr)`; $('#mtGrid').style.gridTemplateRows = `repeat(${Math.ceil(n / cols)}, 1fr)`;
     $('#mtGrid').innerHTML = Array.from({ length: n }, (_, i) => `<div class="mt-cell" data-i="${i}"><div class="mt-h"><input class="tin mt-code" value="${esc(showCode(codes[i] || ''))}" placeholder="代號"><b class="mt-name"></b><span class="flex1"></span><span class="mt-q num"></span><button class="icon-btn" data-open title="開啟大圖">⤢</button></div><div class="mt-chart"></div></div>`).join('');
     $$('#mtGrid .mt-cell').forEach((cell, i) => {
-      const chart = LightweightCharts.createChart(cell.querySelector('.mt-chart'), { ...chartOpts(true), rightPriceScale: { borderColor: '#262b38', minimumWidth: 56, scaleMargins: { top: 0.1, bottom: 0.06 }, mode: state.pctAxis ? 2 : 0 } });
+      const chart = LightweightCharts.createChart(cell.querySelector('.mt-chart'), { ...chartOpts(true), rightPriceScale: { borderColor: '#262b38', minimumWidth: 56, scaleMargins: { top: 0.1, bottom: 0.06 }, mode: 0 } });
       mtState.charts[i] = { chart, code: codes[i] || null, series: [] };
     });
     this.updateAll(true);
@@ -401,6 +401,7 @@ PAGES.multi = {
       const lineD = bars.map((b) => ({ time: b.t + doff, value: b.c })), candleD = bars.map((b) => ({ time: b.t + doff, open: b.o, high: b.h, low: b.l, close: b.c }));
       const base = period === 'tick' ? q?.prev : bars[0].c, col = bars.at(-1).c >= (base ?? 0) ? UP : DOWN;
       m.bars = bars; m.off = off; m.doff = doff; m.step = P.agg || STEP_OF[P.interval] || 0;
+      applyChartPct(m.chart, pctBaseOf(code), bars.at(-1).c); // 百分比以昨收為 0%
       if (!full) { // 只更新資料
         if (P.line) { m.series[0].applyOptions({ lineColor: col, topColor: col + '33', bottomColor: col + '00' }); m.series[0].setData(lineD); }
         else { m.series[0].setData(candleD); mas.forEach(([n], k) => m.series[k + 1]?.setData(maData(n))); }
