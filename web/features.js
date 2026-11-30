@@ -399,9 +399,9 @@ PAGES.multi = {
       const c = bars.map((b) => b.c), mas = [[20, '#f5a524'], [60, '#26c6da']];
       const maData = (n) => { const v = IND.sma(c, n); return bars.map((b, j) => (v[j] == null ? { time: b.t + doff } : { time: b.t + doff, value: v[j] })); };
       const lineD = bars.map((b) => ({ time: b.t + doff, value: b.c })), candleD = bars.map((b) => ({ time: b.t + doff, open: b.o, high: b.h, low: b.l, close: b.c }));
-      const base = period === 'tick' ? q?.prev : bars[0].c, col = bars.at(-1).c >= (base ?? 0) ? UP : DOWN;
+      const tb = baseFor(code, 'tick'), base = period === 'tick' ? tb : bars[0].c, col = bars.at(-1).c >= (base ?? 0) ? UP : DOWN;
       m.bars = bars; m.off = off; m.doff = doff; m.step = P.agg || STEP_OF[P.interval] || 0;
-      applyChartPct(m.chart, pctBaseOf(code), bars.at(-1).c); // 百分比以昨收為 0%
+      applyChartPct(m.chart, baseFor(code, period), bars.at(-1).c); // 百分比以昨收為 0%
       if (!full) { // 只更新資料
         if (P.line) { m.series[0].applyOptions({ lineColor: col, topColor: col + '33', bottomColor: col + '00' }); m.series[0].setData(lineD); }
         else { m.series[0].setData(candleD); mas.forEach(([n], k) => m.series[k + 1]?.setData(maData(n))); }
@@ -410,7 +410,7 @@ PAGES.multi = {
       m.series.forEach((s) => m.chart.removeSeries(s)); m.series = [];
       if (P.line) {
         const s = m.chart.addAreaSeries({ lineColor: col, topColor: col + '33', bottomColor: col + '00', lineWidth: 1.5, priceLineVisible: false, priceFormat: pf });
-        s.setData(lineD); if (period === 'tick' && q?.prev) s.createPriceLine({ price: q.prev, color: '#7d8494', lineStyle: 2, lineWidth: 1, axisLabelVisible: false });
+        s.setData(lineD); if (period === 'tick' && tb) s.createPriceLine({ price: tb, color: '#7d8494', lineStyle: 2, lineWidth: 1, axisLabelVisible: false });
         m.series.push(s);
       } else {
         const s = m.chart.addCandlestickSeries({ upColor: UP, downColor: DOWN, borderUpColor: UP, borderDownColor: DOWN, wickUpColor: UP, wickDownColor: DOWN, priceLineVisible: false, priceFormat: pf });

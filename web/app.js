@@ -310,7 +310,7 @@ function renderMain() {
     }
     state.fillTimes = state.period === 'tick' ? data.map((x) => x.time) : null;
     primary.setData(data);
-    if (base) priceLine(primary, { price: base, color: '#7d8494', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: '昨收' });
+    if (base) priceLine(primary, { price: base, color: '#7d8494', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: base === state.quotes[state.code]?.price && base !== state.quotes[state.code]?.prev ? '收盤' : '昨收' }); // 盤後、夜盤比的是最近一次收盤
     let pv = 0, vv = 0;
     const avg = bars.map((b, i) => {
       if (i > 0 && !state.futSess && Math.floor((b.t + state.off) / 86400) !== Math.floor((bars[i - 1].t + state.off) / 86400)) { pv = 0; vv = 0; }
@@ -473,7 +473,8 @@ async function loadKline(keepRange = false) {
       // 夜盤：現在正在夜盤就看這一晚（當地 20:00 起 8 小時，週日晚上也算），否則看最近一個交易日開盤前那一晚
       const nightNow = state.quotes[code]?.session === 'OVERNIGHT';
       const lh = ((((now + state.off) / H) % 24) + 24) % 24, n0 = now - ((lh - 20 + 24) % 24) * H;
-      const W = { all: [reg[0] - 13.5 * H, reg[1] + 4 * H], // 全天＝前一晚夜盤＋盤前＋盤中＋盤後 pre: [reg[0] - 5.5 * H, reg[0]], reg: [reg[0], reg[1]], post: [reg[1], reg[1] + 4 * H],
+      // 全天＝前一晚夜盤＋盤前＋盤中＋盤後
+      const W = { all: [reg[0] - 13.5 * H, reg[1] + 4 * H], pre: [reg[0] - 5.5 * H, reg[0]], reg: [reg[0], reg[1]], post: [reg[1], reg[1] + 4 * H],
         night: nightNow ? [n0, n0 + 8 * H] : [reg[0] - 13.5 * H, reg[0] - 5.5 * H] }[m];
       bars = bars.filter((b) => b.t >= W[0] && b.t < W[1]);
       state.tickWin = W; state.sessShown = m; state.sessionEnd = W[1];
@@ -513,7 +514,7 @@ async function loadKline(keepRange = false) {
     }
     state.bars = sanitizeBars(bars, P.agg || STEP_OF[P.interval]); state.lastVol = q?.volume ?? null; bars = state.bars;
     if (!keepRange) allCharts.forEach((c) => c.priceScale('right').applyOptions({ autoScale: true })); // 換股或換週期時恢復自動縮放，避免價格軸被拖動後K棒跑出畫面
-    state.prev = P.line ? (state.period === 'tick' ? q?.prev ?? d.prev : d.prev) : null;
+    state.prev = P.line ? (state.period === 'tick' ? baseFor(code, 'tick', state.tickWin, useExt()) ?? d.prev : d.prev) : null;
     applyMainPct(); // 換股後百分比的基準（昨收）跟著換
     if (keepRange) softRender(); else rerender(false);
     updateAuto();
@@ -524,7 +525,8 @@ async function loadKline(keepRange = false) {
     if (!bars.length) $('#legendMain').innerHTML = `<span class="lbl">${state.sessShown === 'night' ? (state.nightErr === 'nokey' ? '夜盤需要 Alpaca 免費金鑰：到「設定 → 夜盤資料」填入' : state.nightErr ? '夜盤資料載入失敗：' + esc(state.nightErr) : '夜盤時段目前還沒有成交') : state.sessShown ? SESS[state.sessShown] + '時段目前還沒有資料' : '此週期沒有資料'}</span>`;
     syncSessBtn();
   } catch (e) {
-    if (seq === klineSeq) $('#legendMain').innerHTML = `<span class="lbl">K線載入失敗：${esc(e.message)}</span>`;
+    // 清掉上一檔的K棒：不然即時報價會把這一檔的價格接在上一檔的圖上（漲跌幅變成 -90% 之類）
+    if (seq === klineSeq) { state.bars = []; rerender(false); $('#legendMain').innerHTML = `<span class="lbl">K線載入失敗：${esc(e.message)}</span>`; }
   } finally { if (seq === klineSeq) $('#loading').classList.remove('show'); }
 }
 function liveUpdate() {
@@ -1410,12 +1412,21 @@ function applyChartPct(chart, base, last) {
   chart.applyOptions({ localization: { priceFormatter: on ? (p) => { const v = (p / base - 1) * 100; return (v > 0.0005 ? '+' : '') + v.toFixed(2) + '%'; } : (p) => p.toFixed(dp) } });
   chart.priceScale('right').applyOptions({ mode: state.pctAxis && !on ? LightweightCharts.PriceScaleMode.Percentage : LightweightCharts.PriceScaleMode.Normal });
 }
-const pctBaseOf = (code) => state.quotes[code]?.prev || null;
-function applyMainPct() { applyChartPct(mainChart, pctBaseOf(state.code) || state.prev, state.bars.at(-1)?.c); }
+// 漲跌的基準價。報價的 prev 是「上一個盤中開盤前」的收盤；美股盤前、盤後、夜盤要比的是「最近一次收盤」（q.price），
+// 不然會把上一個盤中的漲跌也算進去。分時看的時段在最近一次收盤之後（盤後、這一晚的夜盤）、或分K有畫盤前盤後夜盤時才這樣算；
+// 只有盤中K棒（多圖、沒開盤前盤後）還是比昨收
+function baseFor(code, period, win, ext = false) {
+  const q = state.quotes[code]; if (!q?.prev) return null;
+  const intraday = period === 'tick' || PERIODS[period]?.interval.endsWith('m');
+  if (!isUS(code) || !intraday || !(q.price > 0)) return q.prev;
+  if (win) return win[0] >= q.ts - 60 ? q.price : q.prev;
+  return ext && q.ext && q.session !== 'REGULAR' ? q.price : q.prev;
+}
+function applyMainPct() { applyChartPct(mainChart, baseFor(state.code, state.period, state.tickWin, useExt()) || state.prev, state.bars.at(-1)?.c); }
 function applyPctAxis() {
   applyMainPct();
   $('#pctBtn').classList.toggle('active', state.pctAxis); $('#mtPct')?.classList.toggle('active', state.pctAxis);
-  if (typeof mtState !== 'undefined') mtState.charts.forEach((m) => m && applyChartPct(m.chart, pctBaseOf(m.code), m.bars?.at(-1)?.c));
+  if (typeof mtState !== 'undefined') mtState.charts.forEach((m) => m && applyChartPct(m.chart, baseFor(m.code, mtState.period), m.bars?.at(-1)?.c));
   setTimeout(() => draw.redraw(), 30);
 }
 function togglePctAxis() { state.pctAxis = !state.pctAxis; store.set('tw.pctAxis', state.pctAxis); applyPctAxis(); toast(state.pctAxis ? '價格軸：漲跌百分比' : '價格軸：價格'); }
