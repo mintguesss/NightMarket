@@ -179,7 +179,10 @@ def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20, book="long
     st, et = bench[max(0, end_i - 756)]["t"], bench[end_i]["t"]
     ew = PK.ew_equity(data, st, et); ew_ret = PK.stats(ew).get("ret", 0); ew_y = yearly(ew)
     checks = {}
-    for i in order[:topk]:
+    for k, i in enumerate(order[:topk * 4]):
+        # 前 topk 名都過不了成本測試，就繼續往後找，直到有一組成本加重後還站得住
+        if k >= topk and any(c["pass"]["cost"] for c in checks.values()):
+            break
         r = BOOKS[book]["bt"](data, feats, bench, dict(res[i]["cfg"], slip=STRESS_SLIP), st, et)
         if not r:
             continue
