@@ -174,7 +174,7 @@ def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20, book="long
     2. 逐年看，至少一半的年份贏等權重全買（不靠一兩段大行情）
     3. 參數鄰居的平均評分沒有明顯比較差（是一片高原，不是剛好的尖峰）
     4. 近 3 年至少 30 筆出場交易（樣本夠）
-    都沒有全部通過，就用通過項目最多的（同分取評分高的），並標示「未全部通過」。"""
+    都沒有全部通過，就優先用通過成本測試的、再比通過項目數（同分取評分高的），並標示「未全部通過」。"""
     order, total = score(res, wins)
     st, et = bench[max(0, end_i - 756)]["t"], bench[end_i]["t"]
     ew = PK.ew_equity(data, st, et); ew_ret = PK.stats(ew).get("ret", 0); ew_y = yearly(ew)
@@ -198,7 +198,8 @@ def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20, book="long
             return i, checks, order, total
     if not checks:
         return order[0], checks, order, total
-    best = max(checks, key=lambda i: (sum(checks[i]["pass"].values()), total[i]))
+    # 都沒全過：成本加重後還站得住的優先（不然可能挑到換手太高、一加成本就大賠的設定），再比通過幾項、評分
+    best = max(checks, key=lambda i: (checks[i]["pass"]["cost"], sum(checks[i]["pass"].values()), checks[i]["stress_ret"] > 0, total[i]))
     return best, checks, order, total
 
 
