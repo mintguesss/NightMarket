@@ -2218,9 +2218,9 @@ AI_FILE = os.path.join(DATA_DIR, "ai.json")          # AI 狀態：設定、每�
 RESEARCH_FILE = os.path.join(DATA_DIR, "ai_research.json")  # tools/pick_research.py 的研究結果
 AI_UNIVERSE = {"tw": 150, "us": 100}
 AI_FALLBACK = {"strat": "composite", "top": 10, "keep": 2, "stop": 10, "regime": True}
-AI_SWING_FALLBACK = {"entry": "breakout", "top": 10, "sl": 8, "tp": 0, "trail": 0, "hold": 20, "regime": "ftd"}
+AI_SWING_FALLBACK = {"entry": "breakout", "top": 10, "sl": 8, "tp": 0, "trail": 0, "hold": 20, "park": 0, "regime": "ftd"}
 LONG_KEYS = ("strat", "top", "keep", "stop", "regime")
-SWING_KEYS = ("entry", "top", "sl", "tp", "trail", "hold", "regime")
+SWING_KEYS = ("entry", "top", "sl", "tp", "trail", "hold", "park", "regime")
 _ai_lock = threading.RLock()
 
 
@@ -2282,7 +2282,7 @@ def ai_swing_cfg(mkt):
     """短線倉的策略：使用者指定的，否則研究第一名，都沒有就用預設（20 日新高突破）。"""
     st = ai_state().get(mkt, {})
     cfg = st.get("swing_cfg") or ((ai_research().get(mkt) or {}).get("swing") or {}).get("best") or AI_SWING_FALLBACK
-    return {"tp": 0, "trail": 0, **{k: cfg[k] for k in SWING_KEYS if k in cfg}}
+    return {"tp": 0, "trail": 0, "park": 0, **{k: cfg[k] for k in SWING_KEYS if k in cfg}}
 
 
 def ai_enabled(mkt, book="long"):
@@ -2343,6 +2343,7 @@ def ai_compute(mkt):
         feats = {c: fs[-1] for c, fs in full.items()}
         last_t = max((b[-1]["t"] for b in data.values()), default=0)
         feats = {c: f for c, f in feats.items() if f and data[c][-1]["t"] >= last_t - 5 * 86400}  # 停牌太久的不選
+        PK.rank_rs(feats)  # 短線規則用的相對強度排名（0～100）
         bc = [b["c"] for b in bench]
         ma200 = sum(bc[-200:]) / 200 if len(bc) >= 200 else None
         ms = PK.market_state(bench) if bench else []
@@ -2380,33 +2381,43 @@ def ai_picks_api(mkt, refresh=False):
             "held": list(paper_load("ai")["positions"])}
 
 
-SWING_EXIT_TEXT = {"rsi2": "收盤站回 5 日線", "pullback": "RSI 回到 55 以上", "breakout": "跌破 10 日線"}
+SWING_EXIT_TEXT = {"rsi2": "收盤站回 5 日線", "pullback": "RSI 回到 55 以上", "breakout": "跌破 10 日線", "rs_break": "跌破 50 日線",
+                   "tight_break": "跌破 50 日線", "trend_pull": "跌破 50 日線", "rs_rsi2": "收盤高過前一天高點"}
+
+
+def _stop_text(v):
+    return f"{v[1:]} 倍 ATR" if isinstance(v, str) and v.startswith("a") else f"{v}%"
 
 
 def ai_swing_api(mkt, d):
-    """短線倉：今天的進場訊號、持有中的部位（持有天數、停損停利價、出場條件是否成立）。"""
+    """短線倉：今天的進場訊號、持有中的部位（持有天數、停損停利價、出場條件是否成立）、閒置資金停在 ETF 的部位。"""
     cfg = ai_swing_cfg(mkt); rule = PK.SWING[cfg["entry"]]; ccy = "TWD" if mkt == "tw" else "USD"
     mode = PK.regime_mode(cfg.get("regime"))
     st = ai_state().get(mkt, {}); sw = st.get("swing") or {}
     sig = PK.swing_signals(d["feats"], cfg)
     acc = paper_load("ai_s")
-    held = []
+    etf = DEFAULT_BENCH[mkt]
+    held, park = [], None
     for c, p in acc["positions"].items():
         if p["ccy"] != ccy:
             continue
         avg = p["cost"] / p["qty"] if p["qty"] else 0
+        if c == etf:
+            park = {"code": c, "name": zh_name(c, None), "qty": p["qty"], "avg": avg}
+            continue
         info = (sw.get("pos") or {}).get(c) or {}
         f = d["feats"].get(c)
         kind = info.get("kind") or cfg["entry"]
+        slp = info.get("sl", PK.stop_pct(cfg.get("sl"), f))
         held.append({"code": c, "name": zh_name(c, None), "qty": p["qty"], "avg": avg, "days": info.get("n", 0), "kind": kind,
                      "exit_text": SWING_EXIT_TEXT.get(kind, ""),
-                     "stop": avg * (1 - cfg["sl"] / 100) if cfg.get("sl") else None, "tp": avg * (1 + cfg["tp"] / 100) if cfg.get("tp") else None,
+                     "stop": avg * (1 - slp) if slp else None, "tp": avg * (1 + cfg["tp"] / 100) if cfg.get("tp") else None,
                      "peak": info.get("peak"), "exit_now": bool(f and PK._swing_exit(cfg["entry"], kind, f))})
     return {"cfg": cfg, "name": rule["name"], "desc": rule["desc"], "risk_off": PK.risk_off(mode, d["ms"], d["br"]), "regime_text": PK.REGIMES[mode],
             "signals": [{"code": c, "name": zh_name(c, None), "score": sc, "price": d["feats"][c]["c"], "kind": PK._swing_kind(cfg["entry"], d["feats"][c]),
                          "rsi": d["feats"][c]["rsi"], "r5": d["feats"][c]["r5"] * 100, "r20": d["feats"][c]["r20"] * 100, "vr": d["feats"][c]["vr"],
-                         "reason": PK.reasons(d["feats"][c])} for c, sc in sig[:20]],
-            "n_signals": len(sig), "held": held, "enabled": ai_enabled(mkt, "swing"), "auto": not st.get("swing_cfg"), "seen": sw.get("seen"),
+                         "rs": d["feats"][c].get("rs"), "reason": PK.reasons(d["feats"][c])} for c, sc in sig[:20]],
+            "n_signals": len(sig), "held": held, "park": park, "park_code": etf, "enabled": ai_enabled(mkt, "swing"), "auto": not st.get("swing_cfg"), "seen": sw.get("seen"),
             "log": [x for x in acc.get("log", []) if x.get("mkt") == mkt][:50]}
 
 
@@ -2587,30 +2598,35 @@ def ai_run_long(mkt, d, sig, force=False):
 def ai_run_swing(mkt, d, sig, force=False):
     """短線倉：符合條件就進出場。
     每個新的交易日（用前一天收盤資料）：持有天數 +1，出場訊號成立或持有滿 hold 天就賣；有空位且大盤濾網沒有擋就買進今天的訊號。
-    盤中每分鐘檢查停損、停利、移動停利。"""
+    盤中每分鐘檢查停損、停利、移動停利（ATR 倍數的停損在買進時依前一天的 ATR 換算成 %）。
+    park：閒置資金停在大盤 ETF（台股 0050、美股 SPY），要買股票時先賣掉，大盤濾網轉空時改拿現金。"""
     if not force and not ai_enabled(mkt, "swing"):
         return []
     cfg = ai_swing_cfg(mkt); ccy = "TWD" if mkt == "tw" else "USD"
+    etf = DEFAULT_BENCH[mkt]
     msgs = []
     st = ai_state(); sw = st.setdefault(mkt, {}).setdefault("swing", {}); info = sw.setdefault("pos", {})
     acc = paper_load("ai_s")
-    held = {c: p for c, p in acc["positions"].items() if p["ccy"] == ccy}
+    held = {c: p for c, p in acc["positions"].items() if p["ccy"] == ccy and c != etf}
     for c in list(info):  # 跟帳戶同步：已經不在帳戶裡的拿掉
         if c not in held:
             info.pop(c)
     qs = quotes(list(held)) if held else {}
-    sl, tp, trail = (cfg.get("sl") or 0) / 100, (cfg.get("tp") or 0) / 100, (cfg.get("trail") or 0) / 100
+    tp = (cfg.get("tp") or 0) / 100
     for c, p in list(held.items()):
         px = (qs.get(c) or {}).get("price")
         avg = p["cost"] / p["qty"] if p["qty"] else 0
         x = info.setdefault(c, {"n": 0, "kind": cfg["entry"] if cfg["entry"] != "combo" else "breakout", "peak": avg})
+        if "sl" not in x:  # 舊部位：用目前設定補上停損距離
+            f = d["feats"].get(c)
+            x["sl"], x["tr"] = PK.stop_pct(cfg.get("sl"), f), PK.stop_pct(cfg.get("trail"), f)
         if not px or not avg:
             continue
         note = None
-        if sl and px <= avg * (1 - sl):
-            note = f"停損：跌破成本 {cfg['sl']}%"
-        elif trail and (x.get("peak") or avg) > avg and px <= x["peak"] * (1 - trail):
-            note = f"移動停利：從最高 {x['peak']:.2f} 回落 {cfg['trail']}%"
+        if x["sl"] and px <= avg * (1 - x["sl"]):
+            note = f"停損：跌破成本 {x['sl'] * 100:.1f}%"
+        elif x["tr"] and (x.get("peak") or avg) > avg and px <= x["peak"] * (1 - x["tr"]):
+            note = f"移動停利：從最高 {x['peak']:.2f} 回落 {x['tr'] * 100:.1f}%"
         elif tp and px >= avg * (1 + tp):
             note = f"停利：漲到成本 +{cfg['tp']}%"
         if note:
@@ -2634,18 +2650,33 @@ def ai_run_swing(mkt, d, sig, force=False):
             msgs.append(_ai_sell("ai_s", c, p, note)); held.pop(c); info.pop(c, None)
         free = cfg["top"] - len(held)
         mode = PK.regime_mode(cfg.get("regime"))
+        ro = PK.risk_off(mode, d["ms"], d["br"])
+        etf_pos = paper_load("ai_s")["positions"].get(etf)
         if free > 0:
-            if PK.risk_off(mode, d["ms"], d["br"]):
+            if ro:
                 msgs.append(f"每日檢查：大盤濾網（{PK.REGIMES[mode]}）擋住新進場")
             else:
-                sigs = [c for c, _ in PK.swing_signals(d["feats"], cfg) if c not in held][:free]
+                sigs = [c for c, _ in PK.swing_signals(d["feats"], cfg) if c not in held and c != etf][:free]
                 if sigs:
+                    if etf_pos:  # 先賣掉停在 ETF 的資金再買股票，買完剩下的再停回去
+                        msgs.append(_ai_sell("ai_s", etf, etf_pos, "騰出資金買進短線訊號")); etf_pos = None
                     rule = PK.SWING[cfg["entry"]]
                     notes = {c: f"{rule['name']}：" + PK.reasons(d["feats"][c]) for c in sigs}
                     m, bought = _ai_buy(mkt, "ai_s", sigs, cfg["top"], notes)
                     msgs += m
                     for c in bought:
-                        info[c] = {"n": 0, "kind": PK._swing_kind(cfg["entry"], d["feats"][c]), "peak": d["feats"][c]["c"]}
+                        f = d["feats"][c]
+                        info[c] = {"n": 0, "kind": PK._swing_kind(cfg["entry"], f), "peak": f["c"],
+                                   "sl": PK.stop_pct(cfg.get("sl"), f), "tr": PK.stop_pct(cfg.get("trail"), f)}
+        if etf_pos and (ro or not cfg.get("park")):
+            msgs.append(_ai_sell("ai_s", etf, etf_pos, "大盤濾網轉空，閒置資金改拿現金" if ro else "設定不再停放 ETF"))
+        elif cfg.get("park") and not ro:
+            a2 = paper_load("ai_s")
+            idle = a2["cash"][ccy]
+            value = idle + sum(p["cost"] for c, p in a2["positions"].items() if p["ccy"] == ccy)
+            if idle > value * 0.03:
+                m, _ = _ai_buy(mkt, "ai_s", [etf], 1, {etf: "閒置資金停在大盤 ETF"})
+                msgs += m
         if not msgs:
             msgs.append(f"每日檢查：持股 {len(held)} 檔，今天沒有新的進場訊號，也沒有要出場的")
         sw["seen"] = sig

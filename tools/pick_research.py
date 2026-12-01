@@ -22,9 +22,12 @@ import server as S  # noqa: E402
 BENCH = {"tw": "0050", "us": "US.SPY"}
 # 長線倉：不固定調倉，每天檢查；keep＝排名掉出前 top×keep 名才賣
 GRID = {"strat": list(PK.STRATS), "top": [5, 10], "keep": [2, 4], "stop": [0, 10], "regime": list(PK.REGIMES)}
-# 短線倉：符合進場條件就買，出場看訊號、停損、停利或移動停利、最長持有天數
-SWING_EXITS = [(0, 0), (10, 0), (0, 12)]  # (停利 %, 移動停利 %)
-SWING_GRID = {"entry": list(PK.SWING), "top": [5, 10], "sl": [5, 8], "ex": SWING_EXITS, "hold": [5, 20, 40], "regime": ["none", "ftd"]}
+# 短線倉：符合進場條件就買，出場看訊號、停損、最長持有天數。
+# 進場規則只放事件研究（每個訊號各自模擬、前兩年找後兩年驗證）至少一個市場有優勢的；
+# 停利、移動停利在事件研究裡都讓結果變差（砍掉大賺的那幾筆），所以不放進網格。
+# sl："a2"＝2 倍 ATR；park＝閒置資金停在大盤 ETF（0050／SPY）
+SWING_ENTRIES = ["breakout", "rs_break", "tight_break", "trend_pull", "rs_rsi2"]
+SWING_GRID = {"entry": SWING_ENTRIES, "top": [5, 10], "sl": [0, 8, "a2"], "hold": [5, 20, 60], "park": [0, 1], "regime": ["none", "ftd"]}
 LEN = {"1m": 21, "3m": 63, "6m": 126, "12m": 252, "3y": 756}
 WINDOWS = [(k, v, 0.2) for k, v in LEN.items()]  # 顯示用的時間窗
 # 選策略用的評分（看哪些期間）與多久重選一次：各市場不同，由 tools/meta_research.py 的交叉測試決定（ai_meta.json）
@@ -87,12 +90,11 @@ def cfg_id(c):
 def swing_configs():
     keys = list(SWING_GRID)
     for vals in itertools.product(*(SWING_GRID[k] for k in keys)):
-        g = dict(zip(keys, vals)); tp, tr = g.pop("ex")
-        yield dict(g, tp=tp, trail=tr)
+        yield dict(zip(keys, vals), tp=0, trail=0)
 
 
 def swing_id(c):
-    return f"{c['entry']}|top{c['top']}|sl{c['sl']}|tp{c.get('tp', 0)}|tr{c.get('trail', 0)}|h{c['hold']}|{PK.regime_mode(c['regime'])}"
+    return f"{c['entry']}|top{c['top']}|sl{c['sl']}|tp{c.get('tp', 0)}|tr{c.get('trail', 0)}|h{c['hold']}|pk{1 if c.get('park') else 0}|{PK.regime_mode(c['regime'])}"
 
 
 # 兩種倉位共用的研究流程：回測函式、設定清單、設定代號、參數鄰居
@@ -237,6 +239,7 @@ def run(mkt):
     print(f"[{mkt}] 股票池 {len(codes)} 檔，抓資料中…")
     data, bench = load_data(mkt, codes)
     feats = {c: PK.features(b) for c, b in data.items()}
+    PK.add_rs(data, feats)  # 短線規則用的相對強度排名（每天全股票池排一次）
     print(f"[{mkt}] 有資料 {len(data)} 檔，開始回測 {len(list(configs()))} 組設定 × {len(WINDOWS)} 個時間窗")
     res, base = evaluate(mkt, data, feats, bench, len(bench) - 1)
     meth = method(mkt)

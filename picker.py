@@ -39,7 +39,9 @@ def features(bars):
     n = len(c)
     ma5, ma10 = _sma(c, 5), _sma(c, 10)
     ma20, ma50, ma60, ma120, ma150, ma200 = _sma(c, 20), _sma(c, 50), _sma(c, 60), _sma(c, 120), _sma(c, 150), _sma(c, 200)
-    v5, v60 = _sma(v, 5), _sma(v, 60)
+    v5, v50, v60 = _sma(v, 5), _sma(v, 50), _sma(v, 60)
+    tr = [h[0] - lo[0]] + [max(h[i], c[i - 1]) - min(lo[i], c[i - 1]) for i in range(1, n)]
+    atr = _sma(tr, 14)
     rsi, rsi2 = _rsi(c), _rsi(c, 2)
     rets = [0.0] + [(c[i] / c[i - 1] - 1) if c[i - 1] else 0 for i in range(1, n)]
     out = [None] * n
@@ -60,6 +62,15 @@ def features(bars):
             "hi": c[i] / hi250 if hi250 else 0, "liq": (v60[i] or 0) * c[i],
             # 短線用：5、10 日線、2 日 RSI、前 20 天最高價（不含今天）
             "ma5": ma5[i], "ma10": ma10[i], "rsi2": rsi2[i], "h20": max(h[i - 20:i]),
+            # 短線用：今天高低、ATR（佔股價比例）、今天量 ÷ 50 日均量、收盤在當天區間的位置（IBS）、
+            # 前 10 天高點與區間寬度（盤整有多緊）、昨天高點、5 天前的 20 日報酬與 20 日線（看動能與均線方向）
+            "h": h[i], "l": lo[i], "atr": (atr[i] / c[i]) if c[i] and atr[i] else 0.02,
+            "vd": (v[i] / v50[i]) if v50[i] else 1, "ibs": (c[i] - lo[i]) / (h[i] - lo[i]) if h[i] > lo[i] else 0.5,
+            "h10": max(h[i - 10:i]), "rng10": max(h[i - 10:i]) / min(lo[i - 10:i]) - 1 if min(lo[i - 10:i]) else 1,
+            "ph": h[i - 1], "r20_5": (c[i - 5] / c[i - 25] - 1) if c[i - 25] else 0, "ma20_5": ma20[i - 5],
+            # 跳空（今天開盤 ÷ 昨天收盤）、昨天的 2 日 RSI、前一年最高價（不含今天，用來判斷收盤創一年新高）
+            "gap": (bars[i]["o"] / c[i - 1] - 1) if c[i - 1] and bars[i].get("o") else 0, "rsi2p": rsi2[i - 1],
+            "h250p": max(h[i - 250:i]),
         }
     return out
 
@@ -90,6 +101,30 @@ STRATS = {
                "filt": _stage2, "score": lambda f: 0.4 * f["r60"] + 0.3 * f["r120"] + 0.3 * f["r250"]},
     "composite": {"name": "綜合評分", "desc": "半年動能 + 月動能 + 多頭排列 − 波動度（各自排名後加總）", "filt": lambda f: f["c"] > f["ma200"], "score": None},
 }
+
+
+def rs_score(f):
+    """相對強度原始分數（IBD 式：近 3 個月權重較高的多期間報酬）。"""
+    return 0.4 * f["r60"] + 0.3 * f["r120"] + 0.3 * f["r250"]
+
+
+def rank_rs(feats_today):
+    """同一天所有股票的相對強度排名（0～100，100 最強），寫進 f["rs"]。"""
+    fs = [f for f in feats_today.values() if f]
+    for k, f in enumerate(sorted(fs, key=rs_score)):
+        f["rs"] = 100 * k / max(1, len(fs) - 1)
+
+
+def add_rs(data, feats):
+    """回測用：每個交易日各算一次全股票池的相對強度排名。"""
+    by_day = {}
+    for c, bars in data.items():
+        for i, b in enumerate(bars):
+            f = feats[c][i]
+            if f:
+                by_day.setdefault(b["t"] // 86400, {})[c] = f
+    for d in by_day.values():
+        rank_rs(d)
 
 
 def _rank_pct(vals):
@@ -333,7 +368,34 @@ SWING = {
               "entry": lambda f: SWING["breakout"]["entry"](f) or SWING["pullback"]["entry"](f),
               "score": lambda f: f["r20"] if SWING["breakout"]["entry"](f) else -f["r5"] - 1,
               "exit": None},  # 依進場時符合的是哪一種，用那一種的出場條件
+    # 以下參考公開的波段策略整理（Minervini、Kullamägi、Connors、George & Hwang 52 週高點研究等），用相對強度排名過濾
+    "rs_break": {"name": "強勢股突破抱波段", "desc": "相對強度前 15%、收盤突破前 20 天最高價、當天量是 50 日均量 1.4 倍以上、在 50 日線上；抱到跌破 50 日線才賣（讓賺錢的部位跑）",
+                 "entry": lambda f: f.get("rs", 0) >= 85 and f["c"] > f["h20"] and f["vd"] >= 1.4 and f["c"] > f["ma50"],
+                 "score": lambda f: f.get("rs", 0), "exit": lambda f: f["c"] < f["ma50"]},
+    "tight_break": {"name": "盤整收斂後突破", "desc": "均線多頭（股價 > 50 > 200 日線）、相對強度前 15%、前 10 天高低區間不到 4 倍 ATR，收盤帶量突破這段高點；抱到跌破 50 日線才賣",
+                    "entry": lambda f: (f.get("rs", 0) >= 85 and f["c"] > f["ma50"] > f["ma200"] and f["rng10"] <= 4 * f["atr"]
+                                        and f["c"] > f["h10"] and f["vd"] >= 1.3),
+                    "score": lambda f: f.get("rs", 0), "exit": lambda f: f["c"] < f["ma50"]},
+    "trend_pull": {"name": "強勢股回測月線", "desc": "相對強度前 15%、20 日線在 50 日線上且上升，拉回到 20 日線 1 個 ATR 內、收在當天區間上半部；跌破 50 日線就賣",
+                   "entry": lambda f: (f.get("rs", 0) >= 85 and f["c"] > f["ma50"] and f["ma20"] > f["ma50"] and f["ma20_5"] and f["ma20"] > f["ma20_5"]
+                                       and f["l"] <= f["ma20"] * (1 + f["atr"]) and f["c"] >= f["ma20"] and f["ibs"] >= 0.5),
+                   "score": lambda f: f.get("rs", 0), "exit": lambda f: f["c"] < f["ma50"]},
+    "rs_rsi2": {"name": "強勢股超賣反彈", "desc": "相對強度前 30%、在 200 日線上、2 日 RSI 跌到 10 以下；收盤高過前一天高點就賣（Connors 短線均值回歸，只做強勢股）",
+                "entry": lambda f: f.get("rs", 0) >= 70 and f["c"] > f["ma200"] and f["rsi2"] is not None and f["rsi2"] < 10,
+                "score": lambda f: f.get("rs", 0), "exit": lambda f: f["c"] > f["ph"]},
 }
+
+
+def stop_pct(v, f):
+    """停損／移動停利距離：數字是 %，"a2" 這種是 2 倍 ATR（依進場前一天的波動，波動大的股票給比較寬的空間）。"""
+    if not v:
+        return 0
+    try:
+        if isinstance(v, str) and v.startswith("a"):
+            return float(v[1:]) * ((f or {}).get("atr") or 0.02)
+        return float(v) / 100
+    except (TypeError, ValueError):
+        return 0
 
 
 def _swing_exit(rule_key, kind, f):
@@ -360,11 +422,17 @@ def swing_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_000_0
     rule = SWING[cfg["entry"]]
     mode = regime_mode(cfg.get("regime"))
     slip = cfg.get("slip", 0.001)
-    sl, tp, top, hold = (cfg.get("sl") or 0) / 100, (cfg.get("tp") or 0) / 100, cfg["top"], cfg["hold"]
-    trail = (cfg.get("trail") or 0) / 100  # 移動停利：從進場後最高價回落這麼多就賣
+    tp, top, hold = (cfg.get("tp") or 0) / 100, cfg["top"], cfg["hold"]
+    # 停損、移動停利（從進場後最高價回落這麼多就賣）：% 或 ATR 倍數，進場時依前一天的 ATR 決定每檔的距離
+    sl_v, tr_v = cfg.get("sl") or 0, cfg.get("trail") or 0
+    held_days = 0
     tw = cfg.get("mkt", "tw") == "tw"
     cash, pos, eq, closed, n_trades = float(capital), {}, [], [], 0
     sells, buys = [], []
+    # park：閒置資金停在大盤 ETF（台股 0050、美股 SPY），要買股票時再賣掉；大盤濾網轉空時改拿現金
+    park, pk, ro, last_bc = bool(cfg.get("park")), 0.0, False, None
+    etf_buy = (0.001425 if tw else 0) + slip / 2
+    etf_sell = (0.001425 + 0.001 if tw else 0) + slip / 2
 
     def sell(code, px):
         nonlocal cash, n_trades
@@ -379,9 +447,13 @@ def swing_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_000_0
             if code in pos and i is not None:
                 sell(code, data[code][i]["o"])
         sells = []
+        bi = bidx.get(d)
+        bpx = bench[bi]["o"] if park and bi is not None else None
+        if bpx:  # 先把 ETF 當現金用（不收費），買完股票後只對 ETF 的淨增減收手續費
+            old_park = pk * bpx; cash += old_park; pk = 0.0
         if buys:
             val = cash + sum(p["qty"] * data[c][idx[c][d]]["o"] for c, p in pos.items() if idx[c].get(d) is not None)
-            for code, kind in buys:
+            for code, kind, sf in buys:
                 i = idx[code].get(d)
                 if i is None or code in pos or len(pos) >= top:
                     continue
@@ -390,15 +462,25 @@ def swing_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_000_0
                 qty = amt / (px * (1 + fee))
                 if qty * px < 1:
                     continue
-                cash -= qty * px * (1 + fee); pos[code] = {"qty": qty, "entry": px, "cost": qty * px * (1 + fee), "n": 0, "peak": px, "kind": kind}
+                cash -= qty * px * (1 + fee); pos[code] = {"qty": qty, "entry": px, "cost": qty * px * (1 + fee), "n": 0, "peak": px, "kind": kind,
+                             "sl": stop_pct(sl_v, sf), "tr": stop_pct(tr_v, sf)}
                 n_trades += 1
             buys = []
+        if bpx:
+            target = 0.0 if ro else cash
+            delta = target - old_park
+            fee = abs(delta) * (etf_buy if delta > 0 else etf_sell)
+            pk = max(0.0, target - fee) / bpx
+            cash -= target if target else 0.0
+            if not target:
+                cash -= fee
         # 2) 盤中停損、停利
         for code in list(pos):
             i = idx[code].get(d)
             if i is None:
                 continue
             b, p = data[code][i], pos[code]
+            sl, trail = p["sl"], p["tr"]
             if sl and b["l"] <= p["entry"] * (1 - sl):
                 sell(code, min(b["o"], p["entry"] * (1 - sl)))
             elif trail and p["peak"] > p["entry"] and b["l"] <= p["peak"] * (1 - trail):  # 有賺過才啟動移動停利
@@ -415,7 +497,12 @@ def swing_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_000_0
                 i = max((j for dd, j in idx[code].items() if dd <= d), default=None)
             if i is not None:
                 val += p["qty"] * data[code][i]["c"]
+        if park:
+            bi = bidx.get(d)
+            last_bc = bench[bi]["c"] if bi is not None else last_bc
+            val += pk * (last_bc or 0)
         eq.append((d * 86400, val))
+        held_days += len(pos) / top
         # 4) 收盤判斷：出場訊號、持有天數到了；有空位就找新的進場訊號
         for code, p in pos.items():
             i = idx[code].get(d)
@@ -426,9 +513,10 @@ def swing_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_000_0
             if p["n"] >= hold or (f and _swing_exit(cfg["entry"], p["kind"], f)):
                 sells.append(code)
         free = top - (len(pos) - len(sells))
+        bi = bidx.get(d)
+        ro = mode != "none" and risk_off(mode, ms[bi] if bi is not None else None, br.get(d))
         if free > 0:
-            bi = bidx.get(d)
-            if mode == "none" or not risk_off(mode, ms[bi] if bi is not None else None, br.get(d)):
+            if not ro:
                 cand = []
                 for code in data:
                     i = idx[code].get(d)
@@ -436,9 +524,11 @@ def swing_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_000_0
                         continue
                     f = feats[code][i]
                     if f and f["ma200"] and f["liq"] >= cfg.get("min_liq", 0) and rule["entry"](f):
-                        cand.append((rule["score"](f), code, _swing_kind(cfg["entry"], f)))
-                buys = [(c, k) for _, c, k in sorted(cand, reverse=True)[:free]]
-    return {"equity": eq, "trades": n_trades, "closed": closed}
+                        cand.append((rule["score"](f), code, _swing_kind(cfg["entry"], f), f))
+                cand.sort(key=lambda x: (-x[0], x[1]))
+                buys = [(c, k, f) for _, c, k, f in cand[:free]]
+    # expo：平均資金使用率（%），短線常常空手，用來解釋為什麼多頭時跟不上全買
+    return {"equity": eq, "trades": n_trades, "closed": closed, "expo": held_days / len(days) * 100}
 
 
 def swing_signals(feats_today, cfg):

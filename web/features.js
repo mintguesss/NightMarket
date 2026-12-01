@@ -495,12 +495,20 @@ const idText = (id) => {
   return `${STRAT_NAME[s] || s}・${top} 檔・${kt}・${sl === 'sl0' ? '無停損' : '停損 ' + sl.slice(2) + '%'}・${REG_S[g] || g}`;
 };
 // 短線倉
-const SW_NAME = { rsi2: '強勢股急跌', pullback: '多頭拉回', breakout: '20 日新高突破', combo: '突破＋拉回' };
-const swExitT = (c) => [c.sl ? `停損 ${c.sl}%` : '', c.tp ? `停利 ${c.tp}%` : '', c.trail ? `移動停利 ${c.trail}%` : ''].filter(Boolean).join('・');
-const swCfgText = (c) => c ? `最多同時 ${c.top} 檔・${swExitT(c) || '不設停損'}・最多持有 ${c.hold} 個交易日・${REG[regOf(c.regime)] || ''}` : '';
-const swIdText = (id) => { const [e, t, sl, tp, tr, h, g] = id.split('|'); const c = { sl: +sl.slice(2), tp: +tp.slice(2), trail: +tr.slice(2) }; return `${SW_NAME[e] || e}・${t.replace('top', '')} 檔・${swExitT(c)}・最多 ${h.slice(1)} 天・${REG_S[g] || g}`; };
-const swIdOf = (c) => [c.entry, 'top' + c.top, 'sl' + c.sl, 'tp' + (c.tp || 0), 'tr' + (c.trail || 0), 'h' + c.hold, regOf(c.regime)].join('|');
-const KIND_T = { breakout: '突破', pullback: '拉回', rsi2: '急跌' };
+const SW_NAME = { rsi2: '強勢股急跌', pullback: '多頭拉回', breakout: '20 日新高突破', combo: '突破＋拉回', rs_break: '強勢股突破抱波段',
+  tight_break: '盤整收斂後突破', trend_pull: '強勢股回測月線', rs_rsi2: '強勢股超賣反彈' };
+const PARK_ETF = () => (state.mkt === 'tw' ? '0050' : 'SPY');
+// 停損距離：數字是 %，"a2" 是 2 倍 ATR
+const stopT = (v) => (typeof v === 'string' && v[0] === 'a' ? `${v.slice(1)} 倍 ATR` : `${v}%`);
+const swExitT = (c) => [c.sl ? `停損 ${stopT(c.sl)}` : '', c.tp ? `停利 ${c.tp}%` : '', c.trail ? `移動停利 ${stopT(c.trail)}` : ''].filter(Boolean).join('・');
+const swCfgText = (c) => c ? `最多同時 ${c.top} 檔・${swExitT(c) || '不設停損'}・最多持有 ${c.hold} 個交易日・${c.park ? `閒置資金停在 ${PARK_ETF()}・` : ''}${REG[regOf(c.regime)] || ''}` : '';
+const swIdText = (id) => {
+  const a = id.split('|'), [e, t, sl, tp, tr, h] = a, g = a.at(-1), pk = a.length > 7 && a[6] === 'pk1';
+  const num = (x) => (/^-?\d/.test(x) ? +x : x), c = { sl: num(sl.slice(2)), tp: +tp.slice(2), trail: num(tr.slice(2)) };
+  return `${SW_NAME[e] || e}・${t.replace('top', '')} 檔・${swExitT(c) || '不設停損'}・最多 ${h.slice(1)} 天${pk ? '・閒置停 ETF' : ''}・${REG_S[g] || g}`;
+};
+const swIdOf = (c) => [c.entry, 'top' + c.top, 'sl' + c.sl, 'tp' + (c.tp || 0), 'tr' + (c.trail || 0), 'h' + c.hold, 'pk' + (c.park ? 1 : 0), regOf(c.regime)].join('|');
+const KIND_T = { breakout: '突破', pullback: '拉回', rsi2: '急跌', rs_break: '強勢突破', tight_break: '收斂突破', trend_pull: '回測月線', rs_rsi2: '強勢超賣' };
 aiState.book = store.get('tw.aiBook', 'long');
 
 // 共用：壓力測試結果、樣本外結論、各策略比較表
@@ -634,15 +642,16 @@ PAGES.ai = {
             <td class="num ${cls(r || 0)}">${pctS(r, 2)}</td><td class="num">${h.stop ? fmtP(h.stop) : '--'}</td>${c.tp ? `<td class="num">${h.tp ? fmtP(h.tp) : '--'}</td>` : ''}
             <td class="l small">${esc(h.exit_text)}${h.exit_now ? '　<b class="down">已成立，下次開盤賣</b>' : ''}</td></tr>`; }).join('')}</tbody></table>`
         : '<div class="empty">目前沒有持股</div>'}
+      ${S.park ? `<div class="muted small" style="margin:6px 0">閒置資金停在 ${esc(S.park.name || S.park.code)}：${S.park.qty} 股，成本 ${fmtP(S.park.avg)}；有新訊號時會先賣掉再買股票。</div>` : ''}
       <div class="sec-title"><b>今日進場訊號</b><span>以 ${day} 收盤資料判斷，共 ${S.n_signals} 檔符合；有空位時依序買進</span></div>
-      ${S.signals.length ? `<table class="tbl"><thead><tr><th class="l">名稱</th><th>類型</th><th>收盤</th><th>現價</th><th>近 5 日</th><th>近一月</th><th>RSI</th><th>量比</th><th class="l">理由</th></tr></thead><tbody>
+      ${S.signals.length ? `<table class="tbl"><thead><tr><th class="l">名稱</th><th>類型</th><th>收盤</th><th>現價</th><th>近 5 日</th><th>近一月</th><th>RSI</th><th>量比</th><th>相對強度</th><th class="l">理由</th></tr></thead><tbody>
         ${S.signals.map((r) => { const q = state.quotes[r.code]; return `<tr data-code="${esc(r.code)}"><td class="l">${nmCell(r.code, r.name)}${heldSet.has(r.code) ? ' <span class="tag buy">持有</span>' : ''}</td><td>${KIND_T[r.kind] || ''}</td>
           <td class="num">${fmtP(r.price)}</td><td class="num ${q ? cls(chgOf(q).d) : ''}">${q ? fmtP(q.price) : '--'}</td><td class="num ${cls(r.r5)}">${pctS(r.r5)}</td><td class="num ${cls(r.r20)}">${pctS(r.r20)}</td>
-          <td class="num">${r.rsi != null ? r.rsi.toFixed(0) : '--'}</td><td class="num">${r.vr.toFixed(1)}</td><td class="l small">${esc(r.reason)}</td></tr>`; }).join('')}</tbody></table>`
+          <td class="num">${r.rsi != null ? r.rsi.toFixed(0) : '--'}</td><td class="num">${r.vr.toFixed(1)}</td><td class="num">${r.rs != null ? r.rs.toFixed(0) : '--'}</td><td class="l small">${esc(r.reason)}</td></tr>`; }).join('')}</tbody></table>`
         : '<div class="empty">今天沒有股票符合進場條件</div>'}
       <div class="sec-title"><b>驗證結果</b><span>${sres ? `研究於 ${new Date(res.updated * 1000).toLocaleString('zh-TW')}・${sres.n_cfgs} 組設定` : '還沒有短線研究結果'}${st.running ? '・<b class="up">重新研究中…</b>' : st.msg ? '・' + esc(st.msg) : ''}</span></div>
-      ${sres ? `${robustHtml(sres.robust, sres.robust_ok, '參數小改（持股數、停損、停利、持有天數）成績差不多，不是剛好的尖峰')}
-        <div class="ai-verdict">${wfVerdict(wf, per)}<div class="muted small" style="margin-top:6px">短線倉通常不會一直滿倉（沒有訊號時拿現金），所以多頭時報酬常輸給買進持有，優點是回撤比較小。重點看樣本外和壓力測試。</div></div>
+      ${sres ? `${robustHtml(sres.robust, sres.robust_ok, '參數小改（持股數、停損、持有天數、閒置資金停不停 ETF）成績差不多，不是剛好的尖峰')}
+        <div class="ai-verdict">${wfVerdict(wf, per)}<div class="muted small" style="margin-top:6px">短線倉不會一直滿倉，沒有訊號時拿現金（或選擇把閒置資金停在大盤 ETF），所以多頭時報酬常跟不上買進持有。進場規則只留事件研究裡有優勢的：每個訊號各自模擬，前兩年找、後兩年驗證。重點看樣本外和壓力測試。</div></div>
         ${compareTable(sres.by_rule.map((b) => ({ ...b, key: b.entry })), sres.base || {}, c.entry, '進場規則（各自最佳參數）')}
         ${wf ? `<div class="sec-title"><b>滾動樣本外測試</b><span>每一${per}只用當時以前的資料選出第一名，持有下一${per}</span></div>
         <table class="tbl"><thead><tr><th class="l">選策略的日期</th><th class="l">當時選中</th><th>下一${per}</th><th>等權重</th><th>大盤</th></tr></thead><tbody>
@@ -671,7 +680,10 @@ $('#aiBody').addEventListener('change', async (e) => {
   }
   if (e.target.id === 'aiCfgS') {
     const v = e.target.value; let cfg = 'auto';
-    if (v !== 'auto') { const [en, t, sl, tp, tr, h, g] = v.split('|'); cfg = { entry: en, top: +t.slice(3), sl: +sl.slice(2), tp: +tp.slice(2), trail: +tr.slice(2), hold: +h.slice(1), regime: g }; }
+    if (v !== 'auto') {
+      const a = v.split('|'), [en, t, sl, tp, tr, h] = a, g = a.at(-1), num = (x) => (/^-?\d/.test(x) ? +x : x);
+      cfg = { entry: en, top: +t.slice(3), sl: num(sl.slice(2)), tp: +tp.slice(2), trail: num(tr.slice(2)), hold: +h.slice(1), park: a.length > 7 && a[6] === 'pk1' ? 1 : 0, regime: g };
+    }
     await post('/api/ai/config', { mkt: state.mkt, book: 'swing', cfg }); toast('短線策略已更新，下次每日檢查生效'); PAGES.ai.load(true);
   }
 });

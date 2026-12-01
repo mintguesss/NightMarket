@@ -216,6 +216,18 @@ Object.assign(I18N_EN, {
   '沒有策略通過全部壓力測試，採用通過最多項的': 'No strategy passed every stress test; using the one that passed the most',
   '每天的買進名單（等權重）之後 5、20 個交易日的實際漲跌': 'How each day\'s buy list (equal-weight) actually did 5 and 20 trading days later',
 });
+Object.assign(I18N_EN, {
+  // 短線規則
+  '強勢股急跌': 'Dip in a strong stock', '20 日新高突破': '20-day breakout', '突破＋拉回': 'Breakout + pullback', '強勢股突破抱波段': 'Leader breakout, ride the trend',
+  '盤整收斂後突破': 'Tight-range breakout', '強勢股回測月線': 'Leader pullback to 20MA', '強勢股超賣反彈': 'Leader 2-day RSI dip',
+  '強勢突破': 'Leader breakout', '收斂突破': 'Tight breakout', '回測月線': '20MA pullback', '強勢超賣': 'Leader dip', '突破': 'Breakout', '拉回': 'Pullback', '急跌': 'Dip',
+  '相對強度': 'RS rank', '跌破 50 日線': 'Close below the 50-day MA', '收盤高過前一天高點': 'Close above the prior day high', '跌破 10 日線': 'Close below the 10-day MA',
+  '閒置停 ETF': 'idle cash in ETF', '不設停損': 'no stop loss',
+});
+I18N_RULES.push(
+  [/^停損 (\d+(?:\.\d+)?) 倍 ATR$/, 'stop $1× ATR'],
+  [/^閒置資金停在 (\S+)：(\S+) 股，成本 (\S+)；有新訊號時會先賣掉再買股票。$/, 'Idle cash parked in $1: $2 shares at $3; sold first when a new signal appears.'],
+);
 const I18N_SKIP = '.wname b, .nm b, .side-name, .news-item, .hm-c b, .mt-name, #topQuote b, .ann summary .t, .ev .tt, .sitem .n, .uchip, .st-ev b, .kv td, .summary, .hm-tip b, .wnote, .side-note, .st-item b, .tbl td.l .nm';
 const I18N_KEYS = Object.keys(I18N_EN).filter((k) => k.length >= 2).sort((a, b) => b.length - a.length);
 const CJK = /[\u4e00-\u9fff]/;
