@@ -1015,7 +1015,7 @@ $('#tabTrade').addEventListener('click', async (e) => {
 $('#tabTrade').addEventListener('input', (e) => { if (e.target.id === 'tkPrice') state.ticket.price = e.target.value; if (e.target.id === 'tkQty') state.ticket.qty = e.target.value; renderTicketInfo(); });
 async function loadPaper() {
   try { state.paper = await api('/api/paper'); } catch { return; }
-  if (state.paperAcct === 'ai' && state.view === 'paper') { try { state.paperAI = await api('/api/paper?acct=ai'); } catch {} }
+  if (state.paperAcct.startsWith('ai') && state.view === 'paper') { try { state.paperAI = await api('/api/paper?acct=' + state.paperAcct); state.paperAI.acct = state.paperAcct; } catch {} }
   const missing = [...Object.keys(state.paper.positions), ...Object.keys(state.paperAI?.positions || {})].filter((c) => !state.quotes[c]);
   if (missing.length) { try { Object.assign(state.quotes, await api('/api/quote?codes=' + missing.map(encodeURIComponent).join(','))); } catch {} }
   if (state.view === 'paper') PAGES.paper.render(); renderTicketInfo();

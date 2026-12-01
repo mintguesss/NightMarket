@@ -43,7 +43,8 @@ DEFAULT_DATA = (os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduse
                 if FROZEN else os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TWSTOCK_DATA", DEFAULT_DATA)
 PAPER_FILE = os.path.join(DATA_DIR, "paper.json")
-PAPER_AI_FILE = os.path.join(DATA_DIR, "paper_ai.json")  # AI 自己的模擬倉，跟使用者的分開
+PAPER_AI_FILE = os.path.join(DATA_DIR, "paper_ai.json")  # AI 長線倉，跟使用者的分開
+PAPER_AI_S_FILE = os.path.join(DATA_DIR, "paper_ai_s.json")  # AI 短線倉
 TW = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
 POOL = ThreadPoolExecutor(12)
@@ -876,7 +877,7 @@ def paper_new(cash=None):
 
 
 def _paper_file(acct="me"):
-    return PAPER_AI_FILE if acct == "ai" else PAPER_FILE
+    return {"ai": PAPER_AI_FILE, "ai_s": PAPER_AI_S_FILE}.get(acct, PAPER_FILE)
 
 
 def paper_load(acct="me"):
@@ -1017,7 +1018,7 @@ def paper_matcher():
     """背景撮合限價單：每 5 秒檢查一次。"""
     while True:
         time.sleep(5)
-        for acct in ("me", "ai"):
+        for acct in ("me", "ai", "ai_s"):
             _match_once(acct)
 
 
@@ -2213,10 +2214,13 @@ def strategy_monitor():
 # ---------------- AI 選股與 AI 模擬倉 ----------------
 import picker as PK  # noqa: E402
 
-AI_FILE = os.path.join(DATA_DIR, "ai.json")          # AI 狀態：設定、上次調倉
+AI_FILE = os.path.join(DATA_DIR, "ai.json")          # AI 狀態：設定、每天檢查到哪一天、短線持有天數
 RESEARCH_FILE = os.path.join(DATA_DIR, "ai_research.json")  # tools/pick_research.py 的研究結果
 AI_UNIVERSE = {"tw": 150, "us": 100}
-AI_FALLBACK = {"strat": "composite", "top": 10, "rebal": 5, "stop": 10, "regime": True}
+AI_FALLBACK = {"strat": "composite", "top": 10, "keep": 2, "stop": 10, "regime": True}
+AI_SWING_FALLBACK = {"entry": "breakout", "top": 10, "sl": 8, "tp": 0, "trail": 0, "hold": 20, "regime": "ftd"}
+LONG_KEYS = ("strat", "top", "keep", "stop", "regime")
+SWING_KEYS = ("entry", "top", "sl", "tp", "trail", "hold", "regime")
 _ai_lock = threading.RLock()
 
 
@@ -2253,37 +2257,51 @@ def ai_state_save(st):
     os.replace(tmp, AI_FILE)
 
 
-def ai_state_reset():
+def ai_state_reset(book="long"):
     with _ai_lock:
         st = ai_state()
         for m in ("tw", "us"):
-            st.setdefault(m, {}).update(last_rebal=None, days=0, seen=None)
+            x = st.setdefault(m, {})
+            if book == "swing":
+                x["swing"] = {}
+            else:
+                x.update(seen=None)
+                for k in ("last_rebal", "days"):
+                    x.pop(k, None)
         ai_state_save(st)
 
 
 def ai_cfg(mkt):
-    """目前使用的策略：使用者有指定就用指定的，否則用研究結果第一名。"""
+    """長線倉的策略：使用者有指定就用指定的，否則用研究結果第一名。舊版研究結果沒有 keep，用 2。"""
     st = ai_state().get(mkt, {})
     cfg = st.get("cfg") or (ai_research().get(mkt) or {}).get("best") or AI_FALLBACK
-    return {k: cfg[k] for k in ("strat", "top", "rebal", "stop", "regime") if k in cfg}
+    return {"keep": 2, **{k: cfg[k] for k in LONG_KEYS if k in cfg}}
 
 
-def ai_enabled(mkt):
-    return ai_state().get(mkt, {}).get("enabled", True)
+def ai_swing_cfg(mkt):
+    """短線倉的策略：使用者指定的，否則研究第一名，都沒有就用預設（20 日新高突破）。"""
+    st = ai_state().get(mkt, {})
+    cfg = st.get("swing_cfg") or ((ai_research().get(mkt) or {}).get("swing") or {}).get("best") or AI_SWING_FALLBACK
+    return {"tp": 0, "trail": 0, **{k: cfg[k] for k in SWING_KEYS if k in cfg}}
+
+
+def ai_enabled(mkt, book="long"):
+    return ai_state().get(mkt, {}).get("swing_enabled" if book == "swing" else "enabled", True)
 
 
 def ai_config_set(body):
-    mkt = body.get("mkt", "tw")
+    mkt, swing = body.get("mkt", "tw"), body.get("book") == "swing"
     with _ai_lock:
         st = ai_state(); m = st.setdefault(mkt, {})
         if "enabled" in body:
-            m["enabled"] = bool(body["enabled"])
+            m["swing_enabled" if swing else "enabled"] = bool(body["enabled"])
+        key, keys, ok = ("swing_cfg", SWING_KEYS, "entry") if swing else ("cfg", LONG_KEYS, "strat")
         if body.get("cfg") == "auto":
-            m.pop("cfg", None)
-        elif isinstance(body.get("cfg"), dict) and body["cfg"].get("strat") in PK.STRATS:
-            m["cfg"] = {k: body["cfg"][k] for k in ("strat", "top", "rebal", "stop", "regime") if k in body["cfg"]}
+            m.pop(key, None)
+        elif isinstance(body.get("cfg"), dict) and body["cfg"].get(ok) in (PK.SWING if swing else PK.STRATS):
+            m[key] = {k: body["cfg"][k] for k in keys if k in body["cfg"]}
         ai_state_save(st)
-    return {"ok": True, "msg": "已儲存", "cfg": ai_cfg(mkt), "enabled": ai_enabled(mkt)}
+    return {"ok": True, "msg": "已儲存", "cfg": ai_swing_cfg(mkt) if swing else ai_cfg(mkt), "enabled": ai_enabled(mkt, "swing" if swing else "long")}
 
 
 def _completed(bars, mkt):
@@ -2357,8 +2375,39 @@ def ai_picks_api(mkt, refresh=False):
                                                                        "breadth": d["br"], "ftd_off": (d["ms"] or {}).get("ftd_off")},
             "track": ai_signal_eval(mkt, d, cfg),
             "bench_px": d["bench_px"], "bench_ma200": d["bench_ma200"], "universe": d["n"],
-            "rows": rows, "enabled": ai_enabled(mkt), "auto": not st.get("cfg"), "last_rebal": st.get("last_rebal"), "days": st.get("days", 0),
-            "log": [x for x in paper_load("ai").get("log", []) if x.get("mkt") == mkt][:50]}
+            "rows": rows, "enabled": ai_enabled(mkt), "auto": not st.get("cfg"), "seen": st.get("seen"),
+            "log": [x for x in paper_load("ai").get("log", []) if x.get("mkt") == mkt][:50], "swing": ai_swing_api(mkt, d),
+            "held": list(paper_load("ai")["positions"])}
+
+
+SWING_EXIT_TEXT = {"rsi2": "收盤站回 5 日線", "pullback": "RSI 回到 55 以上", "breakout": "跌破 10 日線"}
+
+
+def ai_swing_api(mkt, d):
+    """短線倉：今天的進場訊號、持有中的部位（持有天數、停損停利價、出場條件是否成立）。"""
+    cfg = ai_swing_cfg(mkt); rule = PK.SWING[cfg["entry"]]; ccy = "TWD" if mkt == "tw" else "USD"
+    mode = PK.regime_mode(cfg.get("regime"))
+    st = ai_state().get(mkt, {}); sw = st.get("swing") or {}
+    sig = PK.swing_signals(d["feats"], cfg)
+    acc = paper_load("ai_s")
+    held = []
+    for c, p in acc["positions"].items():
+        if p["ccy"] != ccy:
+            continue
+        avg = p["cost"] / p["qty"] if p["qty"] else 0
+        info = (sw.get("pos") or {}).get(c) or {}
+        f = d["feats"].get(c)
+        kind = info.get("kind") or cfg["entry"]
+        held.append({"code": c, "name": zh_name(c, None), "qty": p["qty"], "avg": avg, "days": info.get("n", 0), "kind": kind,
+                     "exit_text": SWING_EXIT_TEXT.get(kind, ""),
+                     "stop": avg * (1 - cfg["sl"] / 100) if cfg.get("sl") else None, "tp": avg * (1 + cfg["tp"] / 100) if cfg.get("tp") else None,
+                     "peak": info.get("peak"), "exit_now": bool(f and PK._swing_exit(cfg["entry"], kind, f))})
+    return {"cfg": cfg, "name": rule["name"], "desc": rule["desc"], "risk_off": PK.risk_off(mode, d["ms"], d["br"]), "regime_text": PK.REGIMES[mode],
+            "signals": [{"code": c, "name": zh_name(c, None), "score": sc, "price": d["feats"][c]["c"], "kind": PK._swing_kind(cfg["entry"], d["feats"][c]),
+                         "rsi": d["feats"][c]["rsi"], "r5": d["feats"][c]["r5"] * 100, "r20": d["feats"][c]["r20"] * 100, "vr": d["feats"][c]["vr"],
+                         "reason": PK.reasons(d["feats"][c])} for c, sc in sig[:20]],
+            "n_signals": len(sig), "held": held, "enabled": ai_enabled(mkt, "swing"), "auto": not st.get("swing_cfg"), "seen": sw.get("seen"),
+            "log": [x for x in acc.get("log", []) if x.get("mkt") == mkt][:50]}
 
 
 SIGNAL_FILE = os.path.join(DATA_DIR, "ai_signals.json")  # 每天的建議名單，事後追蹤 5、20 個交易日的實際表現
@@ -2454,85 +2503,175 @@ def _ai_log(acc, mkt, msg):
     acc["log"] = acc["log"][:300]
 
 
-def ai_run(mkt, force=False):
-    """AI 模擬倉：開盤中每分鐘檢查。新交易日且到了調倉日就換股；持股跌破停損就賣。"""
+def _ai_buy(mkt, acct, codes, top, notes):
+    """等金額買進：每檔 = 帳戶總值 ÷ 最多持股數。回傳訊息與成功買進的代號。"""
+    ccy = "TWD" if mkt == "tw" else "USD"
+    acc = paper_load(acct)
+    held = {c: p for c, p in acc["positions"].items() if p["ccy"] == ccy}
+    qs = quotes(list(set(codes) | set(held)))
+    value = acc["cash"][ccy] + sum(p["qty"] * (qs.get(c) or {}).get("price", 0) for c, p in held.items())
+    slot, msgs, bought = value / top, [], []
+    for c in codes:
+        px = (qs.get(c) or {}).get("price")
+        if not px:
+            continue
+        budget = min(slot, paper_load(acct)["cash"][ccy] * 0.995)
+        if mkt == "tw":
+            lots = int(budget / (px * 1000 * 1.002))
+            qty = lots * 1000 if lots >= 1 else int(budget / (px * 1.002))
+        else:
+            qty = int(budget / px)
+        if qty <= 0:
+            continue
+        r = paper_order({"code": c, "side": "buy", "type": "market", "qty": qty, "note": notes.get(c, "")}, acct)
+        msgs.append(f"買進 {zh_name(c, None)} {qty} 股：{r.get('msg')}")
+        if r.get("ok"):
+            bought.append(c)
+    return msgs, bought
+
+
+def _ai_sell(acct, c, p, note):
+    r = paper_order({"code": c, "side": "sell", "type": "market", "qty": p["qty"], "note": note}, acct)
+    return f"賣出 {zh_name(c, None)}（{note}）：{r.get('msg')}"
+
+
+def ai_run_long(mkt, d, sig, force=False):
+    """長線倉：不固定調倉。每個新的交易日（用前一天收盤資料）檢查一次：
+    不再符合條件（排名掉出前 top×keep 名、或已不符合策略的篩選條件）就賣；大盤濾網轉空就全部出場；有空位就補進前幾名。
+    盤中每分鐘檢查停損。"""
     if not force and not ai_enabled(mkt):
+        return []
+    cfg = ai_cfg(mkt); ccy = "TWD" if mkt == "tw" else "USD"
+    msgs = []
+    st = ai_state(); ms = st.setdefault(mkt, {})
+    if "last_rebal" in ms or "days" in ms:  # 舊版固定調倉留下的狀態：清掉，讓每日檢查馬上跑一次
+        ms.pop("last_rebal", None); ms.pop("days", None); ms["seen"] = None
+    acc = paper_load("ai")
+    held = {c: p for c, p in acc["positions"].items() if p["ccy"] == ccy and not c.startswith("OPT.")}
+    qs = quotes(list(held)) if held else {}
+    stop = (cfg.get("stop") or 0) / 100
+    for c, p in list(held.items()):
+        q = qs.get(c) or {}
+        avg = p["cost"] / p["qty"] if p["qty"] else 0
+        if stop and q.get("price") and avg and q["price"] <= avg * (1 - stop):
+            msgs.append(_ai_sell("ai", c, p, f"停損：跌破成本 {cfg['stop']}%"))
+            held.pop(c, None)
+    if force or ms.get("seen") != sig:
+        ranked = PK.pick(d["feats"], cfg["strat"], 0)
+        top, keep = cfg["top"], cfg.get("keep", 2)
+        rank_of = {c: i + 1 for i, (c, _) in enumerate(ranked)}
+        mode = PK.regime_mode(cfg.get("regime"))
+        if PK.risk_off(mode, d["ms"], d["br"]):
+            why = {"ma200": "大盤跌破 200 日均線", "ftd": "大盤在 200 日線下且還沒出現追蹤日", "breadth": "市場廣度不足（站上均線的股票太少）"}.get(mode, "大盤濾網")
+            for c, p in held.items():
+                msgs.append(_ai_sell("ai", c, p, why + "，全部出場空手"))
+            if not held:
+                msgs.append(f"每日檢查：{why}，維持空手")
+        else:
+            keep_zone = {c for c, _ in ranked[:top * keep]}
+            for c, p in list(held.items()):
+                if c not in keep_zone:
+                    note = f"掉出前 {top * keep} 名（目前第 {rank_of[c]} 名）" if c in rank_of else "不再符合策略條件（" + PK.STRATS[cfg["strat"]]["desc"] + "）"
+                    msgs.append(_ai_sell("ai", c, p, note)); held.pop(c)
+            new = [c for c, _ in ranked if c not in held][:max(0, top - len(held))]
+            if new:
+                notes = {c: f"{PK.STRATS[cfg['strat']]['name']} 第 {rank_of.get(c)} 名：" + PK.reasons(d["feats"][c]) for c in new}
+                msgs += _ai_buy(mkt, "ai", new, top, notes)[0]
+            if not msgs:
+                msgs.append(f"每日檢查：持股 {len(held)} 檔都還在前 {top * keep} 名，不用調整")
+        ms["seen"] = sig
+        ai_state_save(st)
+    return msgs
+
+
+def ai_run_swing(mkt, d, sig, force=False):
+    """短線倉：符合條件就進出場。
+    每個新的交易日（用前一天收盤資料）：持有天數 +1，出場訊號成立或持有滿 hold 天就賣；有空位且大盤濾網沒有擋就買進今天的訊號。
+    盤中每分鐘檢查停損、停利、移動停利。"""
+    if not force and not ai_enabled(mkt, "swing"):
+        return []
+    cfg = ai_swing_cfg(mkt); ccy = "TWD" if mkt == "tw" else "USD"
+    msgs = []
+    st = ai_state(); sw = st.setdefault(mkt, {}).setdefault("swing", {}); info = sw.setdefault("pos", {})
+    acc = paper_load("ai_s")
+    held = {c: p for c, p in acc["positions"].items() if p["ccy"] == ccy}
+    for c in list(info):  # 跟帳戶同步：已經不在帳戶裡的拿掉
+        if c not in held:
+            info.pop(c)
+    qs = quotes(list(held)) if held else {}
+    sl, tp, trail = (cfg.get("sl") or 0) / 100, (cfg.get("tp") or 0) / 100, (cfg.get("trail") or 0) / 100
+    for c, p in list(held.items()):
+        px = (qs.get(c) or {}).get("price")
+        avg = p["cost"] / p["qty"] if p["qty"] else 0
+        x = info.setdefault(c, {"n": 0, "kind": cfg["entry"] if cfg["entry"] != "combo" else "breakout", "peak": avg})
+        if not px or not avg:
+            continue
+        note = None
+        if sl and px <= avg * (1 - sl):
+            note = f"停損：跌破成本 {cfg['sl']}%"
+        elif trail and (x.get("peak") or avg) > avg and px <= x["peak"] * (1 - trail):
+            note = f"移動停利：從最高 {x['peak']:.2f} 回落 {cfg['trail']}%"
+        elif tp and px >= avg * (1 + tp):
+            note = f"停利：漲到成本 +{cfg['tp']}%"
+        if note:
+            msgs.append(_ai_sell("ai_s", c, p, note)); held.pop(c); info.pop(c, None)
+        else:
+            x["peak"] = max(x.get("peak") or avg, px)
+    if force or sw.get("seen") != sig:
+        new_day = sw.get("seen") != sig
+        for c, p in list(held.items()):
+            x = info[c]
+            if new_day:
+                x["n"] = x.get("n", 0) + 1
+            f = d["feats"].get(c)
+            kind = x.get("kind") or cfg["entry"]
+            if x["n"] >= cfg["hold"]:
+                note = f"持有滿 {cfg['hold']} 個交易日"
+            elif f and PK._swing_exit(cfg["entry"], kind, f):
+                note = "出場訊號：" + SWING_EXIT_TEXT.get(kind, "")
+            else:
+                continue
+            msgs.append(_ai_sell("ai_s", c, p, note)); held.pop(c); info.pop(c, None)
+        free = cfg["top"] - len(held)
+        mode = PK.regime_mode(cfg.get("regime"))
+        if free > 0:
+            if PK.risk_off(mode, d["ms"], d["br"]):
+                msgs.append(f"每日檢查：大盤濾網（{PK.REGIMES[mode]}）擋住新進場")
+            else:
+                sigs = [c for c, _ in PK.swing_signals(d["feats"], cfg) if c not in held][:free]
+                if sigs:
+                    rule = PK.SWING[cfg["entry"]]
+                    notes = {c: f"{rule['name']}：" + PK.reasons(d["feats"][c]) for c in sigs}
+                    m, bought = _ai_buy(mkt, "ai_s", sigs, cfg["top"], notes)
+                    msgs += m
+                    for c in bought:
+                        info[c] = {"n": 0, "kind": PK._swing_kind(cfg["entry"], d["feats"][c]), "peak": d["feats"][c]["c"]}
+        if not msgs:
+            msgs.append(f"每日檢查：持股 {len(held)} 檔，今天沒有新的進場訊號，也沒有要出場的")
+        sw["seen"] = sig
+    ai_state_save(st)
+    return msgs
+
+
+def ai_run(mkt, force=False):
+    """AI 模擬倉（長線、短線）：開盤中每分鐘執行。force＝手動「立即檢查」，就算今天檢查過也重新跑一次。"""
+    if not force and not (ai_enabled(mkt) or ai_enabled(mkt, "swing")):
         return {"ok": False, "msg": "AI 模擬倉已暫停"}
     if not _market_open(mkt):
-        return {"ok": False, "msg": "目前不是交易時段，開盤後 AI 會自動調倉"}
-    cfg = ai_cfg(mkt); ccy = "TWD" if mkt == "tw" else "USD"
+        return {"ok": False, "msg": "目前不是交易時段，開盤後 AI 會自動檢查"}
     d = ai_compute(mkt)
     sig = time.strftime("%Y-%m-%d", time.gmtime(d["asof"] + (8 * 3600 if mkt == "tw" else 0)))
-    msgs = []
+    out = []
     with _ai_lock:
-        st = ai_state(); ms = st.setdefault(mkt, {})
-        acc = paper_load("ai")
-        held = {c: p for c, p in acc["positions"].items() if p["ccy"] == ccy and not c.startswith("OPT.")}
-        qs = quotes(list(held)) if held else {}
-        # 1) 停損
-        stop = (cfg.get("stop") or 0) / 100
-        for c, p in list(held.items()):
-            q = qs.get(c) or {}
-            avg = p["cost"] / p["qty"] if p["qty"] else 0
-            if stop and q.get("price") and avg and q["price"] <= avg * (1 - stop):
-                r = paper_order({"code": c, "side": "sell", "type": "market", "qty": p["qty"], "note": f"停損：跌破成本 {cfg['stop']}%"}, "ai")
-                msgs.append(f"停損賣出 {zh_name(c, None)} {p['qty']} 股：{r.get('msg')}")
-                held.pop(c, None)
-        # 2) 調倉日判斷：每個新的交易日計數 +1，到了 rebal 天數（或第一次、或強制）就換股
-        new_day = ms.get("seen") != sig
-        if new_day:
-            ms["seen"] = sig; ms["days"] = ms.get("days", 0) + 1
-        due = force or not ms.get("last_rebal") or (new_day and ms["days"] >= cfg["rebal"])
-        if due:
-            ranked = PK.pick(d["feats"], cfg["strat"], 0)
-            top = cfg["top"]
-            mode = PK.regime_mode(cfg.get("regime"))
-            if PK.risk_off(mode, d["ms"], d["br"]):
-                why = {"ma200": "大盤跌破 200 日均線", "ftd": "大盤在 200 日線下且還沒出現追蹤日", "breadth": "市場廣度不足（站上均線的股票太少）"}.get(mode, "大盤濾網")
-                target, why_out = [], why + "，全部出場空手"
-            else:
-                keep = {c for c, _ in ranked[:top * 2]}
-                hold = [c for c in held if c in keep][:top]
-                target = hold + [c for c, _ in ranked if c not in hold][:top - len(hold)]
-                why_out = f"跌出前 {top * 2} 名"
-            rank_of = {c: i + 1 for i, (c, _) in enumerate(ranked)}
-            for c, p in list(held.items()):
-                if c not in target:
-                    r = paper_order({"code": c, "side": "sell", "type": "market", "qty": p["qty"], "note": f"{why_out}（目前第 {rank_of.get(c, '-')} 名）"}, "ai")
-                    msgs.append(f"賣出 {zh_name(c, None)}：{r.get('msg')}")
-            acc = paper_load("ai")
-            held = {c: p for c, p in acc["positions"].items() if p["ccy"] == ccy}
-            new = [c for c in target if c not in held]
-            if new:
-                qs = quotes(list(set(new) | set(held)))
-                value = acc["cash"][ccy] + sum(p["qty"] * (qs.get(c) or {}).get("price", 0) for c, p in held.items())
-                slot = value / top
-                for c in new:
-                    px = (qs.get(c) or {}).get("price")
-                    if not px:
-                        continue
-                    budget = min(slot, paper_load("ai")["cash"][ccy] * 0.995)
-                    if mkt == "tw":
-                        lots = int(budget / (px * 1000 * 1.002))
-                        qty = lots * 1000 if lots >= 1 else int(budget / (px * 1.002))
-                    else:
-                        qty = int(budget / px)
-                    if qty <= 0:
-                        continue
-                    f = d["feats"].get(c)
-                    note = f"{PK.STRATS[cfg['strat']]['name']} 第 {rank_of.get(c)} 名：" + (PK.reasons(f) if f else "")
-                    r = paper_order({"code": c, "side": "buy", "type": "market", "qty": qty, "note": note}, "ai")
-                    msgs.append(f"買進 {zh_name(c, None)} {qty} 股：{r.get('msg')}")
-            ms["last_rebal"] = sig; ms["days"] = 0
-            if not msgs:
-                msgs.append("調倉檢查：持股不變")
-        ai_state_save(st)
-        if msgs:
-            acc = paper_load("ai")
-            for m in msgs:
-                _ai_log(acc, mkt, m)
-            paper_save(acc, "ai")
-    return {"ok": True, "msg": "；".join(msgs) or "沒有需要調整的部位"}
+        for acct, fn in (("ai", ai_run_long), ("ai_s", ai_run_swing)):
+            msgs = fn(mkt, d, sig, force)
+            if msgs:
+                acc = paper_load(acct)
+                for m in msgs:
+                    _ai_log(acc, mkt, m)
+                paper_save(acc, acct)
+                out.append(("長線：" if acct == "ai" else "短線：") + "；".join(msgs))
+    return {"ok": True, "msg": "　".join(out) or "沒有需要調整的部位"}
 
 
 _research = {"running": False, "msg": ""}
@@ -2567,7 +2706,7 @@ def ai_research_run(which="all"):
         finally:
             _research["running"] = False
     threading.Thread(target=go, daemon=True).start()
-    return {"ok": True, "msg": "開始重新研究，約需 3～5 分鐘"}
+    return {"ok": True, "msg": "開始重新研究（長線＋短線），約需 5～10 分鐘"}
 
 
 META_FILE = os.path.join(DATA_DIR, "ai_meta.json")
@@ -2606,7 +2745,7 @@ def ai_trader():
             print("ai research error:", e, file=sys.stderr)
         for mkt in ("tw", "us"):
             try:
-                if ai_enabled(mkt) and _market_open(mkt):
+                if (ai_enabled(mkt) or ai_enabled(mkt, "swing")) and _market_open(mkt):
                     ai_run(mkt)
             except Exception as e:
                 print("ai trader error:", mkt, e, file=sys.stderr)
@@ -2929,7 +3068,7 @@ class Handler(SimpleHTTPRequestHandler):
             elif u.path == "/api/notify/send":
                 self.send_json({"result": push(body.get("title") or "提醒", body.get("text") or "")})
             elif u.path == "/api/paper/order":
-                if body.get("acct") == "ai":
+                if str(body.get("acct", "")).startswith("ai"):
                     self.send_json({"ok": False, "msg": "AI 模擬倉只由 AI 自己下單"})
                 else:
                     self.send_json(paper_order(body))
@@ -2949,8 +3088,8 @@ class Handler(SimpleHTTPRequestHandler):
                 with _paper_lock:
                     acct = body.get("acct", "me")
                     paper_save(paper_new(cash), acct)
-                    if acct == "ai":
-                        ai_state_reset()
+                    if acct in ("ai", "ai_s"):
+                        ai_state_reset("swing" if acct == "ai_s" else "long")
                 self.send_json({"ok": True, "msg": "模擬帳戶已重設"})
             else:
                 self.send_json({"error": "not found"}, 404)

@@ -222,9 +222,9 @@
     <section class="view" id="viewAi" hidden>
       <div class="toolbar">
         <b class="view-title">AI 選股</b>
-        <span class="muted small">規則評分＋回測驗證挑出的策略，並用 AI 自己的模擬倉實際驗證。僅供研究，不構成投資建議。</span>
+        <span class="muted small">規則評分＋回測驗證挑出的策略，分長線、短線兩個 AI 模擬倉實際驗證，符合條件就進出場。僅供研究，不構成投資建議。</span>
         <span class="flex1"></span>
-        <button class="btn-ghost" id="aiRefresh">重新計算</button><button class="btn-ghost" id="aiRun">立即調倉</button><button class="btn-ghost" id="aiResearch">重新研究</button>
+        <button class="btn-ghost" id="aiRefresh">重新計算</button><button class="btn-ghost" id="aiRun">立即檢查</button><button class="btn-ghost" id="aiResearch">重新研究</button>
       </div>
       <div class="scroll-body" id="aiBody"></div>
     </section>
@@ -233,7 +233,7 @@
       <div class="toolbar">
         <b class="view-title">模擬倉</b>
         <span class="muted small">虛擬資金，不會真的下單。台股含手續費 0.1425%（最低 20 元）與證交稅；美股以零手續費計。</span>
-        <div class="seg" id="paperAcct"><button data-acct="me">我的</button><button data-acct="ai">AI</button></div>
+        <div class="seg" id="paperAcct"><button data-acct="me">我的</button><button data-acct="ai">AI 長線</button><button data-acct="ai_s">AI 短線</button></div>
         <span class="flex1"></span>
         <button class="btn-ghost" id="paperReset">重設帳戶</button>
       </div>

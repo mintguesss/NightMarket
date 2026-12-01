@@ -20,7 +20,11 @@ import picker as PK  # noqa: E402
 import server as S  # noqa: E402
 
 BENCH = {"tw": "0050", "us": "US.SPY"}
-GRID = {"strat": list(PK.STRATS), "top": [5, 10], "rebal": [5, 20], "stop": [0, 10], "regime": list(PK.REGIMES)}
+# 長線倉：不固定調倉，每天檢查；keep＝排名掉出前 top×keep 名才賣
+GRID = {"strat": list(PK.STRATS), "top": [5, 10], "keep": [2, 4], "stop": [0, 10], "regime": list(PK.REGIMES)}
+# 短線倉：符合進場條件就買，出場看訊號、停損、停利或移動停利、最長持有天數
+SWING_EXITS = [(0, 0), (10, 0), (0, 12)]  # (停利 %, 移動停利 %)
+SWING_GRID = {"entry": list(PK.SWING), "top": [5, 10], "sl": [5, 8], "ex": SWING_EXITS, "hold": [5, 20, 40], "regime": ["none", "ftd"]}
 LEN = {"1m": 21, "3m": 63, "6m": 126, "12m": 252, "3y": 756}
 WINDOWS = [(k, v, 0.2) for k, v in LEN.items()]  # 顯示用的時間窗
 # 選策略用的評分（看哪些期間）與多久重選一次：各市場不同，由 tools/meta_research.py 的交叉測試決定（ai_meta.json）
@@ -77,10 +81,28 @@ def configs():
 
 
 def cfg_id(c):
-    return f"{c['strat']}|top{c['top']}|r{c['rebal']}|sl{c['stop']}|{PK.regime_mode(c['regime'])}"
+    return f"{c['strat']}|top{c['top']}|k{c.get('keep', 2)}|sl{c['stop']}|{PK.regime_mode(c['regime'])}"
 
 
-def evaluate(mkt, data, feats, bench, end_i, windows=WINDOWS, cfgs=None):
+def swing_configs():
+    keys = list(SWING_GRID)
+    for vals in itertools.product(*(SWING_GRID[k] for k in keys)):
+        g = dict(zip(keys, vals)); tp, tr = g.pop("ex")
+        yield dict(g, tp=tp, trail=tr)
+
+
+def swing_id(c):
+    return f"{c['entry']}|top{c['top']}|sl{c['sl']}|tp{c.get('tp', 0)}|tr{c.get('trail', 0)}|h{c['hold']}|{PK.regime_mode(c['regime'])}"
+
+
+# 兩種倉位共用的研究流程：回測函式、設定清單、設定代號、參數鄰居
+BOOKS = {
+    "long": {"bt": PK.portfolio_backtest, "cfgs": lambda: list(configs()), "id": cfg_id},
+    "swing": {"bt": PK.swing_backtest, "cfgs": lambda: list(swing_configs()), "id": swing_id},
+}
+
+
+def evaluate(mkt, data, feats, bench, end_i, windows=WINDOWS, cfgs=None, book="long"):
     """以 bench 的第 end_i 根為終點，對每個設定跑各時間窗。回傳 {id: {cfg, win: {name: stats}}}。"""
     end_t = bench[end_i]["t"]
     res = {}
@@ -88,18 +110,19 @@ def evaluate(mkt, data, feats, bench, end_i, windows=WINDOWS, cfgs=None):
     for name, n, _ in windows:
         st = bench[max(0, end_i - n)]["t"]
         base[name] = {"ew": PK.stats(PK.ew_equity(data, st, end_t)), "bench": PK.stats(PK.bench_equity(bench, st, end_t))}
-    for cfg in (cfgs or list(configs())):
+    B = BOOKS[book]
+    for cfg in (cfgs or B["cfgs"]()):
         cfg = dict(cfg, mkt=mkt)
         out = {}
         for name, n, _ in windows:
             st = bench[max(0, end_i - n)]["t"]
-            r = PK.portfolio_backtest(data, feats, bench, cfg, st, end_t)
+            r = B["bt"](data, feats, bench, cfg, st, end_t)
             if not r:
                 continue
             s = PK.stats(r["equity"], r["closed"]); s["trades"] = r["trades"]
             s["excess"] = s["ret"] - base[name]["ew"].get("ret", 0)
             out[name] = s
-        res[cfg_id(cfg)] = {"cfg": cfg, "win": out}
+        res[B["id"](cfg)] = {"cfg": cfg, "win": out}
     return res, base
 
 
@@ -139,12 +162,13 @@ def yearly(pts):
 
 
 def neighbors(i, ids):
-    """參數鄰居：同策略、同大盤濾網，只差持股數、調倉頻率或停損其中一項。"""
+    """參數鄰居：同策略（進場規則）、同大盤濾網，其他參數只差一項。代號第一段是策略、最後一段是大盤濾網。"""
     a = i.split("|")
-    return [j for j in ids if j != i and (b := j.split("|"))[0] == a[0] and b[4] == a[4] and sum(x != y for x, y in zip(a[1:4], b[1:4])) == 1]
+    return [j for j in ids if j != i and (b := j.split("|"))[0] == a[0] and b[-1] == a[-1] and len(b) == len(a)
+            and sum(x != y for x, y in zip(a[1:-1], b[1:-1])) == 1]
 
 
-def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20):
+def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20, book="long"):
     """依評分由高到低檢查，第一個通過四項壓力測試的就採用：
     1. 成本加重（每邊滑價 0.3%）後，近 3 年仍贏等權重全買
     2. 逐年看，至少一半的年份贏等權重全買（不靠一兩段大行情）
@@ -156,7 +180,7 @@ def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20):
     ew = PK.ew_equity(data, st, et); ew_ret = PK.stats(ew).get("ret", 0); ew_y = yearly(ew)
     checks = {}
     for i in order[:topk]:
-        r = PK.portfolio_backtest(data, feats, bench, dict(res[i]["cfg"], slip=STRESS_SLIP), st, et)
+        r = BOOKS[book]["bt"](data, feats, bench, dict(res[i]["cfg"], slip=STRESS_SLIP), st, et)
         if not r:
             continue
         sr = PK.stats(r["equity"]).get("ret", 0); y = yearly(r["equity"])
@@ -178,7 +202,7 @@ def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20):
     return best, checks, order, total
 
 
-def walk_forward(mkt, data, feats, bench, steps=6, hold=63, wins=None, log=True):
+def walk_forward(mkt, data, feats, bench, steps=6, hold=63, wins=None, log=True, book="long"):
     """滾動樣本外：在每個時間點只用過去資料選出第一名，持有下一季，最後串起來看真實表現。"""
     wins = wins or select_windows(mkt)
     n = len(bench) - 1
@@ -189,17 +213,17 @@ def walk_forward(mkt, data, feats, bench, steps=6, hold=63, wins=None, log=True)
         test_end = min(n, sel_end + hold)
         if sel_end < 300:
             continue
-        res, _ = evaluate(mkt, data, feats, bench, sel_end, wins)
-        best = robust_choose(mkt, data, feats, bench, sel_end, res, wins)[0]
+        res, _ = evaluate(mkt, data, feats, bench, sel_end, wins, book=book)
+        best = robust_choose(mkt, data, feats, bench, sel_end, res, wins, book=book)[0]
         cfg = res[best]["cfg"]
-        r = PK.portfolio_backtest(data, feats, bench, cfg, bench[sel_end]["t"], bench[test_end]["t"])
+        r = BOOKS[book]["bt"](data, feats, bench, cfg, bench[sel_end]["t"], bench[test_end]["t"])
         s = PK.stats(r["equity"]) if r else {}
         ew = PK.stats(PK.ew_equity(data, bench[sel_end]["t"], bench[test_end]["t"]))
         bm = PK.stats(PK.bench_equity(bench, bench[sel_end]["t"], bench[test_end]["t"]))
         chain *= 1 + s.get("ret", 0) / 100; ew_chain *= 1 + ew.get("ret", 0) / 100; bm_chain *= 1 + bm.get("ret", 0) / 100
         rows.append({"from": bench[sel_end]["t"], "to": bench[test_end]["t"], "pick": best, "ret": s.get("ret"), "ew": ew.get("ret"), "bench": bm.get("ret")})
         if log:
-            print(f"  樣本外 {time.strftime('%Y-%m-%d', time.gmtime(bench[sel_end]['t']))} 選 {best:38s} 下一季 {s.get('ret', 0):+6.1f}%  等權 {ew.get('ret', 0):+6.1f}%  大盤 {bm.get('ret', 0):+6.1f}%")
+            print(f"  樣本外 {time.strftime('%Y-%m-%d', time.gmtime(bench[sel_end]['t']))} 選 {best:44s} 下一季 {s.get('ret', 0):+6.1f}%  等權 {ew.get('ret', 0):+6.1f}%  大盤 {bm.get('ret', 0):+6.1f}%")
     return {"rows": rows, "total": (chain - 1) * 100, "ew_total": (ew_chain - 1) * 100, "bench_total": (bm_chain - 1) * 100}
 
 
@@ -232,10 +256,30 @@ def run(mkt):
     for i in order:
         k = res[i]["cfg"]["strat"]
         by_strat.setdefault(k, {"id": i, "score": total[i], "win": res[i]["win"]})
-    return {"mkt": mkt, "updated": int(time.time()), "universe": len(data), "method": meth, "n_cfgs": len(res), "best": res[best]["cfg"], "best_id": best,
+    swing = run_swing(mkt, data, feats, bench, meth, base, t0)
+    return {"mkt": mkt, "updated": int(time.time()), "universe": len(data), "method": meth, "n_cfgs": len(res), "best": res[best]["cfg"], "best_id": best, "swing": swing,
             "robust": checks.get(best), "robust_ok": bool(checks.get(best, {}).get("ok")), "checked": checks,
             "top": [{"id": i, "score": total[i], "cfg": res[i]["cfg"], "win": res[i]["win"]} for i in order[:15]],
             "by_strat": [{"strat": k, "name": PK.STRATS[k]["name"], "desc": PK.STRATS[k]["desc"], **v} for k, v in by_strat.items()],
+            "base": base, "walk_forward": wf}
+
+
+def run_swing(mkt, data, feats, bench, meth, base, t0):
+    """短線倉：同樣的評分、壓力測試與滾動樣本外驗證。"""
+    print(f"[{mkt}] 短線倉：回測 {len(list(swing_configs()))} 組設定")
+    res, _ = evaluate(mkt, data, feats, bench, len(bench) - 1, book="swing")
+    best, checks, order, total = robust_choose(mkt, data, feats, bench, len(bench) - 1, res, select_windows(mkt), book="swing")
+    print(f"[{mkt}] 短線倉採用 {best}（{'通過' if checks.get(best, {}).get('ok') else '未全部通過'}壓力測試）")
+    hold = HOLD[meth["rebal"]]
+    wf = walk_forward(mkt, data, feats, bench, steps=378 // hold, hold=hold, book="swing")
+    print(f"[{mkt}] 短線倉樣本外串接：{wf['total']:+.1f}%  等權 {wf['ew_total']:+.1f}%  大盤 {wf['bench_total']:+.1f}%  （{time.time() - t0:.0f} 秒）")
+    by_rule = {}
+    for i in order:
+        k = res[i]["cfg"]["entry"]
+        by_rule.setdefault(k, {"id": i, "score": total[i], "win": res[i]["win"]})
+    return {"n_cfgs": len(res), "best": res[best]["cfg"], "best_id": best, "robust": checks.get(best), "robust_ok": bool(checks.get(best, {}).get("ok")),
+            "top": [{"id": i, "score": total[i], "cfg": res[i]["cfg"], "win": res[i]["win"]} for i in order[:15]],
+            "by_rule": [{"entry": k, "name": PK.SWING[k]["name"], "desc": PK.SWING[k]["desc"], **v} for k, v in by_rule.items()],
             "base": base, "walk_forward": wf}
 
 

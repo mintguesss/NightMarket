@@ -37,9 +37,10 @@ def features(bars):
     """回傳每一天的因子 dict 陣列（資料不足的天數為 None）。"""
     c = [b["c"] for b in bars]; h = [b["h"] for b in bars]; lo = [b["l"] for b in bars]; v = [b.get("v") or 0 for b in bars]
     n = len(c)
+    ma5, ma10 = _sma(c, 5), _sma(c, 10)
     ma20, ma50, ma60, ma120, ma150, ma200 = _sma(c, 20), _sma(c, 50), _sma(c, 60), _sma(c, 120), _sma(c, 150), _sma(c, 200)
     v5, v60 = _sma(v, 5), _sma(v, 60)
-    rsi = _rsi(c)
+    rsi, rsi2 = _rsi(c), _rsi(c, 2)
     rets = [0.0] + [(c[i] / c[i - 1] - 1) if c[i - 1] else 0 for i in range(1, n)]
     out = [None] * n
     for i in range(n):
@@ -57,6 +58,8 @@ def features(bars):
             "ma200_ago": ma200[i - 21], "lo": c[i] / lo250 if lo250 else 0,
             "vr": (v5[i] / v60[i]) if v60[i] else 1, "vol": vol or 1e-9, "rsi": rsi[i],
             "hi": c[i] / hi250 if hi250 else 0, "liq": (v60[i] or 0) * c[i],
+            # 短線用：5、10 日線、2 日 RSI、前 20 天最高價（不含今天）
+            "ma5": ma5[i], "ma10": ma10[i], "rsi2": rsi2[i], "h20": max(h[i - 20:i]),
         }
     return out
 
@@ -238,7 +241,9 @@ def tw_cost(code):
 
 def portfolio_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_000_000):
     """data: {code: bars}（日 K），feats: {code: features}，bench: 大盤日 K。
-    cfg: strat, top, rebal（交易日）, stop（%，0 不用）, regime（大盤在 200 日均線下就空手）, mkt。"""
+    cfg: strat, top, keep（排名掉出前 top×keep 名才賣）, stop（%，0 不用）, regime（大盤濾網）, mkt。
+    長線倉不固定調倉：每天收盤檢查，不再符合條件（掉出名次、大盤轉空）就隔天賣，有空位就補進前幾名。
+    rebal 只留給舊設定相容（預設 1＝每天）。"""
     days = sorted({b["t"] // 86400 for bars in data.values() for b in bars if b["t"] >= start_t and (end_t is None or b["t"] <= end_t)})
     if len(days) < 10:
         return None
@@ -249,7 +254,7 @@ def portfolio_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_0
     cash, pos = float(capital), {}  # pos: code -> {qty, entry}
     pending, eq, trades, n_trades = None, [], [], 0
     stop = (cfg.get("stop") or 0) / 100
-    top, rebal = cfg["top"], cfg["rebal"]
+    top, rebal, keep = cfg["top"], cfg.get("rebal") or 1, cfg.get("keep") or 2
     tw = cfg.get("mkt", "tw") == "tw"
     for k, d in enumerate(days):
         # 1) 開盤執行前一天的調整
@@ -306,10 +311,141 @@ def portfolio_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_0
             else:
                 today = {c: feats[c][idx[c][d]] for c in data if idx[c].get(d) is not None}
                 ranked = pick(today, cfg["strat"], 0, cfg.get("min_liq", 0))
-                keep_zone = {c for c, _ in ranked[:top * 2]}  # 緩衝區：還在前 2N 名就續抱，減少換手
+                keep_zone = {c for c, _ in ranked[:top * keep]}  # 緩衝區：還在前 top×keep 名就續抱，減少換手
                 hold = [c for c in pos if c in keep_zone][:top]
                 pending = hold + [c for c, _ in ranked if c not in hold][:top - len(hold)]
     return {"equity": eq, "trades": n_trades, "closed": trades}
+
+
+# ---------------- 短線（波段）：符合條件就進場，出場看訊號、停損、停利、最長持有天數 ----------------
+# entry(f)：收盤符合就隔天開盤買；score(f)：同時太多檔符合時先買分數高的；exit(f)：收盤符合就隔天開盤賣
+SWING = {
+    "rsi2": {"name": "強勢股急跌", "desc": "股價在 200 日線上、2 日 RSI 跌到 10 以下（短線超賣）；收盤站回 5 日線就賣",
+             "entry": lambda f: f["c"] > f["ma200"] and f["rsi2"] is not None and f["rsi2"] < 10, "score": lambda f: -f["rsi2"],
+             "exit": lambda f: f["c"] > f["ma5"]},
+    "pullback": {"name": "多頭拉回", "desc": "股價 > 季線 > 半年線、14 日 RSI 跌到 40 以下；RSI 回到 55 以上就賣",
+                 "entry": lambda f: _up(f) and (f["rsi"] or 50) < 40, "score": lambda f: -f["r5"],
+                 "exit": lambda f: (f["rsi"] or 0) > 55},
+    "breakout": {"name": "20 日新高突破", "desc": "收盤突破前 20 天最高價、5 日均量是 60 日均量 1.5 倍以上、在 50 日線上；跌破 10 日線就賣",
+                 "entry": lambda f: f["c"] > f["h20"] and f["vr"] > 1.5 and f["c"] > f["ma50"], "score": lambda f: f["r20"],
+                 "exit": lambda f: f["c"] < f["ma10"]},
+    "combo": {"name": "突破＋拉回", "desc": "20 日新高突破或多頭拉回任一成立就買（閒置資金比較少）；突破的跌破 10 日線賣、拉回的 RSI 回到 55 以上賣",
+              "entry": lambda f: SWING["breakout"]["entry"](f) or SWING["pullback"]["entry"](f),
+              "score": lambda f: f["r20"] if SWING["breakout"]["entry"](f) else -f["r5"] - 1,
+              "exit": None},  # 依進場時符合的是哪一種，用那一種的出場條件
+}
+
+
+def _swing_exit(rule_key, kind, f):
+    if rule_key == "combo":
+        return SWING[kind]["exit"](f)
+    return SWING[rule_key]["exit"](f)
+
+
+def _swing_kind(rule_key, f):
+    if rule_key == "combo":
+        return "breakout" if SWING["breakout"]["entry"](f) else "pullback"
+    return rule_key
+
+
+def swing_backtest(data, feats, bench, cfg, start_t, end_t=None, capital=1_000_000):
+    """cfg: entry（SWING 的 key）, top（最多同時持有幾檔）, sl（停損 %）, tp（停利 %，0 不用）, hold（最多持有幾個交易日）,
+    regime（大盤濾網：只擋新進場，已持有的照自己的條件出場）, mkt, slip。
+    收盤判斷、隔天開盤成交；停損停利盤中觸價成交（同一天兩個都碰到當作先停損，保守估計）。"""
+    days = sorted({b["t"] // 86400 for bars in data.values() for b in bars if b["t"] >= start_t and (end_t is None or b["t"] <= end_t)})
+    if len(days) < 10:
+        return None
+    ctx = _ctx(data, feats, bench)
+    idx, bidx, ms, br = ctx["idx"], ctx["bidx"], ctx["ms"], ctx["br"]
+    rule = SWING[cfg["entry"]]
+    mode = regime_mode(cfg.get("regime"))
+    slip = cfg.get("slip", 0.001)
+    sl, tp, top, hold = (cfg.get("sl") or 0) / 100, (cfg.get("tp") or 0) / 100, cfg["top"], cfg["hold"]
+    trail = (cfg.get("trail") or 0) / 100  # 移動停利：從進場後最高價回落這麼多就賣
+    tw = cfg.get("mkt", "tw") == "tw"
+    cash, pos, eq, closed, n_trades = float(capital), {}, [], [], 0
+    sells, buys = [], []
+
+    def sell(code, px):
+        nonlocal cash, n_trades
+        p = pos.pop(code); fee = (tw_cost(code)[1] if tw else 0) + slip
+        cash += p["qty"] * px * (1 - fee); n_trades += 1
+        closed.append((p["qty"] * px * (1 - fee)) / p["cost"] - 1)
+
+    for d in days:
+        # 1) 開盤：先賣後買
+        for code in sells:
+            i = idx[code].get(d)
+            if code in pos and i is not None:
+                sell(code, data[code][i]["o"])
+        sells = []
+        if buys:
+            val = cash + sum(p["qty"] * data[c][idx[c][d]]["o"] for c, p in pos.items() if idx[c].get(d) is not None)
+            for code, kind in buys:
+                i = idx[code].get(d)
+                if i is None or code in pos or len(pos) >= top:
+                    continue
+                px = data[code][i]["o"]; fee = (tw_cost(code)[0] if tw else 0) + slip
+                amt = min(val / top, cash)
+                qty = amt / (px * (1 + fee))
+                if qty * px < 1:
+                    continue
+                cash -= qty * px * (1 + fee); pos[code] = {"qty": qty, "entry": px, "cost": qty * px * (1 + fee), "n": 0, "peak": px, "kind": kind}
+                n_trades += 1
+            buys = []
+        # 2) 盤中停損、停利
+        for code in list(pos):
+            i = idx[code].get(d)
+            if i is None:
+                continue
+            b, p = data[code][i], pos[code]
+            if sl and b["l"] <= p["entry"] * (1 - sl):
+                sell(code, min(b["o"], p["entry"] * (1 - sl)))
+            elif trail and p["peak"] > p["entry"] and b["l"] <= p["peak"] * (1 - trail):  # 有賺過才啟動移動停利
+                sell(code, min(b["o"], p["peak"] * (1 - trail)))
+            elif tp and b["h"] >= p["entry"] * (1 + tp):
+                sell(code, max(b["o"], p["entry"] * (1 + tp)))
+            else:
+                p["peak"] = max(p["peak"], b["h"])
+        # 3) 收盤市值
+        val = cash
+        for code, p in pos.items():
+            i = idx[code].get(d)
+            if i is None:
+                i = max((j for dd, j in idx[code].items() if dd <= d), default=None)
+            if i is not None:
+                val += p["qty"] * data[code][i]["c"]
+        eq.append((d * 86400, val))
+        # 4) 收盤判斷：出場訊號、持有天數到了；有空位就找新的進場訊號
+        for code, p in pos.items():
+            i = idx[code].get(d)
+            if i is None:
+                continue
+            p["n"] += 1
+            f = feats[code][i]
+            if p["n"] >= hold or (f and _swing_exit(cfg["entry"], p["kind"], f)):
+                sells.append(code)
+        free = top - (len(pos) - len(sells))
+        if free > 0:
+            bi = bidx.get(d)
+            if mode == "none" or not risk_off(mode, ms[bi] if bi is not None else None, br.get(d)):
+                cand = []
+                for code in data:
+                    i = idx[code].get(d)
+                    if i is None or code in pos:
+                        continue
+                    f = feats[code][i]
+                    if f and f["ma200"] and f["liq"] >= cfg.get("min_liq", 0) and rule["entry"](f):
+                        cand.append((rule["score"](f), code, _swing_kind(cfg["entry"], f)))
+                buys = [(c, k) for _, c, k in sorted(cand, reverse=True)[:free]]
+    return {"equity": eq, "trades": n_trades, "closed": closed}
+
+
+def swing_signals(feats_today, cfg):
+    """今天收盤符合進場條件的股票，依分數排序：[(code, score)]。"""
+    rule = SWING[cfg["entry"]]
+    cand = [(c, rule["score"](f)) for c, f in feats_today.items() if f and f["ma200"] and rule["entry"](f)]
+    return sorted(cand, key=lambda x: -x[1])
 
 
 def stats(eq, closed=None):

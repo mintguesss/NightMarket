@@ -356,8 +356,8 @@ PAGES.paper = {
   tick() { this.render(); },
   render() {
     $$('#paperAcct button').forEach((b) => b.classList.toggle('active', b.dataset.acct === state.paperAcct));
-    const ai = state.paperAcct === 'ai';
-    if (state.view !== 'paper' || !(ai ? state.paperAI : state.paper)) return;
+    const ai = state.paperAcct.startsWith('ai');
+    if (state.view !== 'paper' || !(ai ? state.paperAI?.acct === state.paperAcct : state.paper)) return;
     const a = ai ? state.paperAI : state.paper, ccy = state.mkt === 'tw' ? 'TWD' : 'USD', mine = (c) => ccyOf(c) === ccy, dp = ccy === 'TWD' ? 0 : 2;
     const fm = (v) => (dp ? fmtP(v) : fmtInt(v));
     const pos = Object.values(a.positions).filter((p) => mine(p.code)).map((p) => {
@@ -385,7 +385,7 @@ PAGES.paper = {
         ${pos.map((p) => `<tr data-code="${esc(p.code)}"><td class="l">${nmCell(p.code, p.name)}</td><td class="num">${fmtInt(p.qty)}${isOpt(p.code) ? ' 口' : ''}</td><td class="num">${fmtP(p.avg)}</td>
           <td class="num ${cls(p.px - (state.quotes[p.code]?.prev ?? p.px))}">${fmtP(p.px)}</td><td class="num">${fmtP(p.mv)}</td><td class="num ${cls(p.dayChg)}">${sign(p.dayChg)}${fmtP(p.dayChg)}</td>
           <td class="num ${cls(p.pnl)}">${sign(p.pnl)}${fmtP(p.pnl)}</td><td class="num ${cls(p.pnl)}">${sign(p.pct)}${p.pct.toFixed(2)}%</td><td>${ai ? '' : `<button class="act" data-sell="${esc(p.code)}" data-qty="${p.qty}">賣出</button>`}</td></tr>`).join('')}</tbody></table>`
-        : `<div class="empty">${ai ? 'AI 還沒有持股：開盤時會依「AI 選股」頁的策略自動買進。' : '還沒有持股。在右側「模擬下單」買進看看。'}</div>`}
+        : `<div class="empty">${ai ? (state.paperAcct === 'ai_s' ? 'AI 短線倉目前沒有持股：開盤時有符合進場條件的股票就會買進。' : 'AI 長線倉目前沒有持股：開盤時大盤濾網沒有擋、有符合策略的股票就會買進。') : '還沒有持股。在右側「模擬下單」買進看看。'}</div>`}
       <div class="sec-title"><b>委託中</b></div>
       ${pending.length ? `<table class="tbl"><thead><tr><th class="l">時間</th><th class="l">名稱</th><th>買賣</th><th>限價</th><th>數量</th><th>現價</th><th></th></tr></thead><tbody>
         ${pending.map((o) => `<tr data-code="${esc(o.code)}"><td class="l num">${dt(o.created)}</td><td class="l">${nmCell(o.code, o.name)}</td><td>${side(o.side)}</td><td class="num">${fmtP(o.limit)}</td><td class="num">${fmtInt(o.qty)}</td><td class="num">${fmtP(state.quotes[o.code]?.price)}</td><td>${ai ? '' : `<button class="act" data-cancel="${o.id}">取消</button>`}</td></tr>`).join('')}</tbody></table>`
@@ -418,7 +418,8 @@ $('#paperAcct').addEventListener('click', (e) => {
 });
 $('#paperReset').addEventListener('click', () => {
   const acct = state.paperAcct;
-  openModal(acct === 'ai' ? '重設 AI 模擬帳戶' : '重設模擬帳戶', `<div class="hint" style="margin:0 0 12px">會清空${acct === 'ai' ? ' <b>AI 模擬倉</b>' : ''}<b>台股與美股</b>的所有持股、委託與紀錄。${acct === 'ai' ? '下次開盤 AI 會重新建倉。' : ''}</div>
+  const aiN = { ai: 'AI 長線倉', ai_s: 'AI 短線倉' }[acct];
+  openModal(aiN ? `重設 ${aiN}` : '重設模擬帳戶', `<div class="hint" style="margin:0 0 12px">會清空${aiN ? ` <b>${aiN}</b>` : ''}<b>台股與美股</b>的所有持股、委託與紀錄。${aiN ? '下次開盤 AI 會重新檢查進場條件。' : ''}</div>
     <div class="fld"><label>台股起始資金 (TWD)</label><input id="rsT" type="number" value="10000000"></div>
     <div class="fld"><label>美股起始資金 (USD)</label><input id="rsU" type="number" value="30000"></div>`,
     [{ label: '取消' }, { label: '重設', cls: 'danger', act: async (m) => { const r = await post('/api/paper/reset', { acct, TWD: +m.querySelector('#rsT').value, USD: +m.querySelector('#rsU').value }); toast(r.msg); loadPaper(); } }]);

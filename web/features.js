@@ -486,9 +486,52 @@ const pctS = (v, d = 1) => (v == null || isNaN(v) ? '--' : `${v > 0 ? '+' : ''}$
 const REG = { none: '不看大盤', ma200: '大盤跌破 200 日線就空手', breadth: '市場廣度不足就空手', ftd: '跌破 200 日線空手、出現追蹤日提早進場' };
 const REG_S = { none: '不看大盤', ma200: '200 日線濾網', breadth: '廣度濾網', ftd: '追蹤日濾網', regime: '200 日線濾網', all: '不看大盤' };
 const regOf = (g) => (g === true ? 'ma200' : !g ? 'none' : g);
-const cfgText = (c) => c ? `持股 ${c.top} 檔・每 ${c.rebal} 個交易日調倉・${c.stop ? `停損 ${c.stop}%` : '不設停損'}・${REG[regOf(c.regime)] || ''}` : '';
+// 長線倉：不固定調倉，每天檢查；排名掉出前 top×keep 名或不再符合條件才賣
+const cfgText = (c) => c ? `持股 ${c.top} 檔・每天檢查：掉出前 ${c.top * (c.keep || 2)} 名或不再符合條件就賣・${c.stop ? `停損 ${c.stop}%` : '不設停損'}・${REG[regOf(c.regime)] || ''}` : '';
 const STRAT_NAME = { mom6: '半年動能', mom12: '12-1 動能', trend_mom: '多頭排列＋季動能', breakout: '一年新高突破', lowvol_mom: '低波動動能', pullback: '多頭拉回', reversal: '短線反轉', vol_surge: '量增轉強', near_high: '貼近新高', composite: '綜合評分', stage2: '第二階段趨勢模板' };
-const idText = (id) => { const [s, t, r, sl, g] = id.split('|'); return `${STRAT_NAME[s] || s}・${t.replace('top', '')} 檔・${r.replace('r', '每 ')} 日・${sl === 'sl0' ? '無停損' : '停損 ' + sl.slice(2) + '%'}・${REG_S[g] || g}`; };
+const idText = (id) => {
+  const [s, t, k, sl, g] = id.split('|'), top = +t.replace('top', '');
+  const kt = k.startsWith('k') ? `掉出前 ${top * +k.slice(1)} 名才賣` : `${k.replace('r', '每 ')} 日調倉`; // 舊版研究結果是固定調倉
+  return `${STRAT_NAME[s] || s}・${top} 檔・${kt}・${sl === 'sl0' ? '無停損' : '停損 ' + sl.slice(2) + '%'}・${REG_S[g] || g}`;
+};
+// 短線倉
+const SW_NAME = { rsi2: '強勢股急跌', pullback: '多頭拉回', breakout: '20 日新高突破', combo: '突破＋拉回' };
+const swExitT = (c) => [c.sl ? `停損 ${c.sl}%` : '', c.tp ? `停利 ${c.tp}%` : '', c.trail ? `移動停利 ${c.trail}%` : ''].filter(Boolean).join('・');
+const swCfgText = (c) => c ? `最多同時 ${c.top} 檔・${swExitT(c) || '不設停損'}・最多持有 ${c.hold} 個交易日・${REG[regOf(c.regime)] || ''}` : '';
+const swIdText = (id) => { const [e, t, sl, tp, tr, h, g] = id.split('|'); const c = { sl: +sl.slice(2), tp: +tp.slice(2), trail: +tr.slice(2) }; return `${SW_NAME[e] || e}・${t.replace('top', '')} 檔・${swExitT(c)}・最多 ${h.slice(1)} 天・${REG_S[g] || g}`; };
+const swIdOf = (c) => [c.entry, 'top' + c.top, 'sl' + c.sl, 'tp' + (c.tp || 0), 'tr' + (c.trail || 0), 'h' + c.hold, regOf(c.regime)].join('|');
+const KIND_T = { breakout: '突破', pullback: '拉回', rsi2: '急跌' };
+aiState.book = store.get('tw.aiBook', 'long');
+
+// 共用：壓力測試結果、樣本外結論、各策略比較表
+const W5 = ['1m', '3m', '6m', '12m', '3y'], WN = { '1m': '近 1 月', '3m': '近 3 月', '6m': '近 6 月', '12m': '近 12 月', '3y': '近 3 年' };
+function robustHtml(r, okAll, nbText) {
+  if (!r) return '';
+  const ok = (b) => b ? '<b class="up">✓</b>' : '<b class="down">✗</b>';
+  return `<div class="ai-verdict"><b>${okAll ? '<span class="up">通過壓力測試</span>' : '<span class="down">沒有策略通過全部壓力測試，採用通過最多項的</span>'}</b>（找「最不容易壞」的策略，而不是紙上賺最多的）
+    <div class="ai-checks">${ok(r.pass.cost)} 成本加重（每邊滑價 0.3%）後，近 3 年仍贏等權重全買 ${pctS(r.stress_excess)}
+    <br>${ok(r.pass.years)} 逐年有一半以上贏等權重全買：${r.years_beat} / ${r.years} 年（${Object.entries(r.yearly || {}).map(([y, [a, b]]) => `${y} ${pctS(a, 0)} vs ${pctS(b, 0)}`).join('、')}）
+    <br>${ok(r.pass.neighbors)} ${nbText}
+    <br>${ok(r.pass.trades)} 近 3 年 ${r.trades} 筆出場交易（至少 30 筆才有統計意義）</div></div>`;
+}
+function wfVerdict(wf, per) {
+  if (!wf) return '';
+  return wf.total > wf.ew_total && wf.total > wf.bench_total
+    ? `<span class="up">樣本外有效</span>：只用當時以前的資料選策略、再看下一${per}的真實表現，串接 ${wf.rows.length} ${per}累積 <b class="up">${pctS(wf.total)}</b>，贏過等權重全買 ${pctS(wf.ew_total)} 和大盤 ${pctS(wf.bench_total)}。`
+    : `<span class="down">樣本外沒有贏</span>：串接 ${wf.rows.length} ${per}累積 ${pctS(wf.total)}，等權重全買 ${pctS(wf.ew_total)}、大盤 ${pctS(wf.bench_total)}。這個市場的優勢不明顯，建議只當參考。`;
+}
+function compareTable(rows, base, cur, label) {
+  return `<table class="tbl"><thead><tr><th class="l">${label}</th>${W5.map((w) => `<th>${WN[w]}</th>`).join('')}<th>近 12 月夏普</th><th>3 年最大回撤</th></tr></thead><tbody>
+    ${rows.map((b) => `<tr class="${b.key === cur ? 'ai-in' : ''}"><td class="l"><b>${esc(b.name)}</b> <span class="muted small">${esc(b.desc)}</span></td>${W5.map((w) => { const x = b.win[w] || {}; return `<td class="num ${cls(x.excess || 0)}" title="比等權重全買 ${pctS(x.excess)}">${pctS(x.ret)}</td>`; }).join('')}
+      <td class="num">${(b.win['12m']?.sharpe ?? 0).toFixed(2)}</td><td class="num down">${pctS(b.win['3y']?.mdd, 0)}</td></tr>`).join('')}
+    <tr class="muted"><td class="l">等權重全買股票池</td>${W5.map((w) => `<td class="num">${pctS(base[w]?.ew?.ret)}</td>`).join('')}<td class="num">${(base['12m']?.ew?.sharpe ?? 0).toFixed(2)}</td><td class="num">${pctS(base['3y']?.ew?.mdd, 0)}</td></tr>
+    <tr class="muted"><td class="l">大盤（${state.mkt === 'tw' ? '0050' : 'SPY'}）</td>${W5.map((w) => `<td class="num">${pctS(base[w]?.bench?.ret)}</td>`).join('')}<td class="num">${(base['12m']?.bench?.sharpe ?? 0).toFixed(2)}</td><td class="num">${pctS(base['3y']?.bench?.mdd, 0)}</td></tr></tbody></table>
+    <div class="muted small" style="padding:4px 16px">數字顏色：贏等權重全買為紅（漲色），輸為綠（跌色）。滑鼠移到數字上可看超額報酬。</div>`;
+}
+const logHtml = (log, empty) => (log || []).length ? `<table class="tbl"><tbody>${log.map((x) => `<tr><td class="l num" style="width:120px">${new Date(x.t * 1000).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td class="l">${esc(x.msg)}</td></tr>`).join('')}</tbody></table>` : `<div class="empty">${empty}</div>`;
+const marketHtml = (p) => `<div class="ai-market"><b>大盤狀態</b>　${esc(p.market?.label || '')}　<span class="muted">（${state.mkt === 'tw' ? '0050' : 'SPY'} ${fmtP(p.bench_px)}・200 日線 ${fmtP(p.bench_ma200)}）</span>
+  ${p.market?.breadth ? `<br><b>市場廣度</b>　股票池站上 50 日線 <b class="${p.market.breadth[0] >= 0.5 ? 'up' : 'down'}">${(p.market.breadth[0] * 100).toFixed(0)}%</b>、站上 200 日線 <b class="${p.market.breadth[1] >= 0.5 ? 'up' : 'down'}">${(p.market.breadth[1] * 100).toFixed(0)}%</b>` : ''}</div>`;
+
 PAGES.ai = {
   async load(refresh = false) {
     if (aiState.loading) return; aiState.loading = true;
@@ -498,20 +541,27 @@ PAGES.ai = {
       aiState.picks = p; aiState.research = r;
     } catch (e) { $('#aiBody').innerHTML = `<div class="empty">載入失敗：${esc(e.message)}</div>`; return; }
     finally { aiState.loading = false; }
-    const miss = (aiState.picks.rows || []).map((x) => x.code).filter((c) => !state.quotes[c]);
+    const codes = [...(aiState.picks.rows || []), ...(aiState.picks.swing?.signals || []), ...(aiState.picks.swing?.held || [])].map((x) => x.code);
+    const miss = [...new Set(codes)].filter((c) => !state.quotes[c]);
     if (miss.length) { try { Object.assign(state.quotes, await api('/api/quote?codes=' + miss.map(encodeURIComponent).join(','))); } catch {} }
     this.render();
   },
   render() {
-    const p = aiState.picks, R = aiState.research || {}, res = R[state.mkt], st = R.status || {};
+    const p = aiState.picks;
     if (!p) return;
     if (!p.ok) { $('#aiBody').innerHTML = `<div class="empty">${esc(p.msg || '計算失敗')}</div>`; return; }
-    const held = new Set(Object.keys(state.paperAI?.positions || {}));
-    const day = new Date(p.asof * 1000).toLocaleDateString('zh-TW');
+    const tabs = `<div class="ai-row"><div class="seg" id="aiBook"><button data-book="long" class="${aiState.book === 'long' ? 'active' : ''}">長線倉</button><button data-book="swing" class="${aiState.book === 'swing' ? 'active' : ''}">短線倉</button></div>
+      <span class="muted small">${aiState.book === 'long' ? '挑排名最前面的股票抱著，每天檢查，掉出名次或大盤轉空才賣' : '出現進場訊號就買，出場訊號、停損停利或持有天數到了就賣'}</span></div>`;
+    $('#aiBody').innerHTML = tabs + (aiState.book === 'swing' ? this.swingHtml(p) : this.longHtml(p));
+  },
+  longHtml(p) {
+    const R = aiState.research || {}, res = R[state.mkt], st = R.status || {};
+    const held = new Set(p.held || []);
+    const day = new Date(p.asof * 1000).toLocaleDateString('zh-TW'), keepN = p.cfg.top * (p.cfg.keep || 2);
+    const curId = [p.cfg.strat, 'top' + p.cfg.top, 'k' + (p.cfg.keep || 2), 'sl' + p.cfg.stop, regOf(p.cfg.regime)].join('|');
     const opts = [`<option value="auto" ${p.auto ? 'selected' : ''}>自動：用研究第一名${res ? '（' + idText(res.best_id) + '）' : ''}</option>`]
-      .concat((res?.top || []).map((t) => `<option value="${esc(t.id)}" ${!p.auto && t.id === [p.cfg.strat, 'top' + p.cfg.top, 'r' + p.cfg.rebal, 'sl' + p.cfg.stop, regOf(p.cfg.regime)].join('|') ? 'selected' : ''}>${esc(idText(t.id))}</option>`)).join('');
+      .concat((res?.top || []).filter((t) => t.id.split('|')[2].startsWith('k')).map((t) => `<option value="${esc(t.id)}" ${!p.auto && t.id === curId ? 'selected' : ''}>${esc(idText(t.id))}</option>`)).join('');
     const wf = res?.walk_forward, base = res?.base || {};
-    const W = ['1m', '3m', '6m', '12m', '3y'], WN = { '1m': '近 1 月', '3m': '近 3 月', '6m': '近 6 月', '12m': '近 12 月', '3y': '近 3 年' };
     const meth = res?.method || { wins: ['6m', '12m'], rebal: 'quarterly' }, per = meth.rebal === 'monthly' ? '月' : '季';
     const WT = { '1m': '1 個月', '3m': '3 個月', '6m': '6 個月', '12m': '12 個月', '3y': '3 年' }, winsT = (ws) => '近 ' + ws.map((w) => WT[w]).join('＋');
     const meta = R.meta?.[state.mkt];
@@ -519,32 +569,25 @@ PAGES.ai = {
     const comp = (rs, k) => (rs.reduce((a, x) => a * (1 + (x[k] || 0) / 100), 1) - 1) * 100;
     const halves = (m) => { const h = Math.floor(m.rows.length / 2), a = m.rows.slice(0, h), b = m.rows.slice(h); return [comp(a, 'ret') - comp(a, 'ew'), comp(b, 'ret') - comp(b, 'ew')]; };
     const bestM = meta?.methods?.[meta.best], stable = bestM ? halves(bestM).every((x) => x > 0) : null;
-    const verdict = wf ? (wf.total > wf.ew_total && wf.total > wf.bench_total
-      ? `<span class="up">樣本外有效</span>：只用當時以前的資料選策略、再看下一${per}的真實表現，串接 ${wf.rows.length} ${per}累積 <b class="up">${pctS(wf.total)}</b>，贏過等權重全買 ${pctS(wf.ew_total)} 和大盤 ${pctS(wf.bench_total)}。`
-      : `<span class="down">樣本外沒有贏</span>：串接 ${wf.rows.length} ${per}累積 ${pctS(wf.total)}，等權重全買 ${pctS(wf.ew_total)}、大盤 ${pctS(wf.bench_total)}。這個市場的選股優勢不明顯，建議只當參考。`) : '';
-    $('#aiBody').innerHTML = `
+    const oldRes = res && !res.swing; // 舊版研究結果（固定調倉）：提醒重新研究
+    return `
       <div class="cards">
-        <div class="card"><div class="k">目前策略</div><div class="v" style="font-size:18px">${esc(p.strat_name)}</div><div class="s">${esc(p.strat_desc)}</div></div>
-        <div class="card"><div class="k">參數</div><div class="s" style="margin-top:6px;line-height:1.6">${esc(cfgText(p.cfg))}</div></div>
+        <div class="card"><div class="k">長線策略</div><div class="v" style="font-size:18px">${esc(p.strat_name)}</div><div class="s">${esc(p.strat_desc)}</div></div>
+        <div class="card"><div class="k">進出場條件</div><div class="s" style="margin-top:6px;line-height:1.6">${esc(cfgText(p.cfg))}</div></div>
         <div class="card"><div class="k">資料日期・股票池</div><div class="v num" style="font-size:18px">${day}</div><div class="s">${state.mkt === 'tw' ? '台股市值前' : '美股市值前'} ${p.universe} 檔</div></div>
-        <div class="card"><div class="k">AI 模擬倉</div><div class="v" style="font-size:18px"><label class="chk big"><input type="checkbox" id="aiOn" ${p.enabled ? 'checked' : ''}> ${p.enabled ? '自動交易中' : '已暫停'}</label></div>
-          <div class="s">${p.last_rebal ? `上次調倉 ${esc(p.last_rebal)}・已過 ${p.days} 個交易日` : '開盤後第一次建倉'}　<a href="#" id="aiGoPaper">查看帳戶 ›</a></div></div>
+        <div class="card"><div class="k">AI 長線倉</div><div class="v" style="font-size:18px"><label class="chk big"><input type="checkbox" id="aiOn" ${p.enabled ? 'checked' : ''}> ${p.enabled ? '自動交易中' : '已暫停'}</label></div>
+          <div class="s">${p.seen ? `已用 ${esc(p.seen)} 收盤資料檢查過` : '開盤後第一次檢查'}　<a href="#" data-go-paper="ai">查看帳戶 ›</a></div></div>
       </div>
       <div class="ai-row"><label class="muted small">使用策略</label><select class="tsel" id="aiCfg">${opts}</select></div>
-      <div class="ai-market"><b>大盤狀態</b>　${esc(p.market?.label || '')}　<span class="muted">（${state.mkt === 'tw' ? '0050' : 'SPY'} ${fmtP(p.bench_px)}・200 日線 ${fmtP(p.bench_ma200)}）</span>
-        ${p.market?.breadth ? `<br><b>市場廣度</b>　股票池站上 50 日線 <b class="${p.market.breadth[0] >= 0.5 ? 'up' : 'down'}">${(p.market.breadth[0] * 100).toFixed(0)}%</b>、站上 200 日線 <b class="${p.market.breadth[1] >= 0.5 ? 'up' : 'down'}">${(p.market.breadth[1] * 100).toFixed(0)}%</b>` : ''}</div>
-      ${p.risk_off ? `<div class="ai-warn">目前的大盤濾網（${esc(p.regime_text)}）判定空手，下次調倉會全部出場；名單仍照常列出供參考。</div>` : ''}
-      <div class="sec-title"><b>今日建議</b><span>以 ${day} 收盤資料評分，前 ${p.cfg.top} 名為買進名單；排名掉出前 ${p.cfg.top * 2} 名才賣，減少換手</span></div>
+      ${oldRes ? '<div class="ai-warn">研究結果還是舊版（固定調倉），按右上角「重新研究」改用每天依條件進出的回測重新挑策略（約 5～10 分鐘）。</div>' : ''}
+      ${marketHtml(p)}
+      ${p.risk_off ? `<div class="ai-warn">目前的大盤濾網（${esc(p.regime_text)}）判定空手：持股會在每日檢查時全部賣出、也不會買進；名單仍照常列出供參考。</div>` : ''}
+      <div class="sec-title"><b>今日名單</b><span>以 ${day} 收盤資料評分，前 ${p.cfg.top} 名有空位就買；每天檢查，排名掉出前 ${keepN} 名或不再符合條件才賣</span></div>
       <table class="tbl"><thead><tr><th>名次</th><th class="l">名稱</th><th>收盤</th><th>現價</th><th>近一月</th><th>半年</th><th class="l">入選理由</th></tr></thead><tbody>
         ${p.rows.map((r) => { const q = state.quotes[r.code]; return `<tr data-code="${esc(r.code)}" class="${r.rank <= p.cfg.top ? 'ai-in' : 'muted'}"><td class="num">${r.rank}${held.has(r.code) ? ' <span class="tag buy">持有</span>' : ''}</td><td class="l">${nmCell(r.code, r.name)}</td>
           <td class="num">${fmtP(r.price)}</td><td class="num ${q ? cls(chgOf(q).d) : ''}">${q ? fmtP(q.price) : '--'}</td><td class="num ${cls(r.r20)}">${pctS(r.r20)}</td><td class="num ${cls(r.r120)}">${pctS(r.r120)}</td><td class="l small">${esc(r.reason)}</td></tr>`; }).join('')}</tbody></table>
       <div class="sec-title"><b>驗證結果</b><span>${res ? `研究於 ${new Date(res.updated * 1000).toLocaleString('zh-TW')}・${res.universe} 檔・${res.n_cfgs || 352} 組設定` : '還沒有研究結果'}${st.running ? '・<b class="up">重新研究中…</b>' : st.msg ? '・' + esc(st.msg) : ''}</span></div>
-      ${res?.robust ? (() => { const r = res.robust, ok = (b) => b ? '<b class="up">✓</b>' : '<b class="down">✗</b>';
-        return `<div class="ai-verdict"><b>${res.robust_ok ? '<span class="up">通過壓力測試</span>' : '<span class="down">沒有策略通過全部壓力測試，採用通過最多項的</span>'}</b>（找「最不容易壞」的策略，而不是紙上賺最多的）
-          <div class="ai-checks">${ok(r.pass.cost)} 成本加重（每邊滑價 0.3%）後，近 3 年仍贏等權重全買 ${pctS(r.stress_excess)}
-          <br>${ok(r.pass.years)} 逐年有一半以上贏等權重全買：${r.years_beat} / ${r.years} 年（${Object.entries(r.yearly || {}).map(([y, [a, b]]) => `${y} ${pctS(a, 0)} vs ${pctS(b, 0)}`).join('、')}）
-          <br>${ok(r.pass.neighbors)} 參數小改（持股數、調倉頻率、停損）成績差不多，不是剛好的尖峰
-          <br>${ok(r.pass.trades)} 近 3 年 ${r.trades} 筆出場交易（至少 30 筆才有統計意義）</div></div>`; })() : ''}
+      ${robustHtml(res?.robust, res?.robust_ok, '參數小改（持股數、續抱名次、停損）成績差不多，不是剛好的尖峰')}
       ${p.track?.rows?.length ? (() => { const T = p.track, sm = (x) => x ? `平均 <b class="${cls(x.ret - x.bench)}">${pctS(x.ret)}</b>，大盤 ${pctS(x.bench)}；${x.n} 天中 ${x.beat.toFixed(0)}% 贏大盤` : '還沒有足夠天數';
         const cell = (x) => x ? `<td class="num ${cls(x.ret - x.bench)}">${pctS(x.ret)}</td><td class="num">${pctS(x.bench)}</td>` : '<td class="num muted">--</td><td class="num muted">--</td>';
         return `<div class="sec-title"><b>建議事後追蹤</b><span>每天的買進名單（等權重）之後 5、20 個交易日的實際漲跌</span></div>
@@ -552,39 +595,88 @@ PAGES.ai = {
           <div class="muted small" style="margin-top:4px">實盤紀錄 ${T.live_n} 天（從開始使用後每天累積）${T.live5 ? `：5 日後平均 ${pctS(T.live5.ret)} vs 大盤 ${pctS(T.live5.bench)}` : ''}；其餘為「回填」：用每一天當時的資料選股（不偷看未來），但策略設定是現在的。名單在大盤濾網空手時仍會列出。</div></div>
         <table class="tbl"><thead><tr><th class="l">日期</th><th class="l">來源</th><th class="l">大盤濾網</th><th>5 日後</th><th>大盤</th><th>20 日後</th><th>大盤</th></tr></thead><tbody>
           ${T.rows.slice(0, 30).map((r) => `<tr><td class="l num">${esc(r.date)}</td><td class="l">${r.live ? '<span class="tag buy">實盤</span>' : '<span class="muted">回填</span>'}</td><td class="l small">${r.risk_off ? '<span class="down">空手</span>' : '持股'}</td>${cell(r.d5)}${cell(r.d20)}</tr>`).join('')}</tbody></table>`; })() : ''}
-      ${res ? `<div class="ai-verdict">${verdict}<div class="muted small" style="margin-top:6px">選策略的方式：依${winsT(meth.wins)}的夏普值排名，每${per}重選一次${meta ? `（交叉測試 ${Object.keys(meta.methods).length} 種選法後，這個市場樣本外最好的做法）` : ''}；多數時段輸給等權重全買、或回撤超過 35% 的會被扣分。股票池用的是目前的大型股，回測報酬會偏高（倖存者偏差），所以重點看「有沒有贏等權重全買」。</div></div>
-        <table class="tbl"><thead><tr><th class="l">策略（各自最佳參數）</th>${W.map((w) => `<th>${WN[w]}</th>`).join('')}<th>近 12 月夏普</th><th>3 年最大回撤</th></tr></thead><tbody>
-          ${res.by_strat.map((b) => `<tr class="${b.strat === p.cfg.strat ? 'ai-in' : ''}"><td class="l"><b>${esc(b.name)}</b> <span class="muted small">${esc(b.desc)}</span></td>${W.map((w) => { const x = b.win[w] || {}; return `<td class="num ${cls(x.excess || 0)}" title="比等權重全買 ${pctS(x.excess)}">${pctS(x.ret)}</td>`; }).join('')}
-            <td class="num">${(b.win['12m']?.sharpe ?? 0).toFixed(2)}</td><td class="num down">${pctS(b.win['3y']?.mdd, 0)}</td></tr>`).join('')}
-          <tr class="muted"><td class="l">等權重全買股票池</td>${W.map((w) => `<td class="num">${pctS(base[w]?.ew?.ret)}</td>`).join('')}<td class="num">${(base['12m']?.ew?.sharpe ?? 0).toFixed(2)}</td><td class="num">${pctS(base['3y']?.ew?.mdd, 0)}</td></tr>
-          <tr class="muted"><td class="l">大盤（${state.mkt === 'tw' ? '0050' : 'SPY'}）</td>${W.map((w) => `<td class="num">${pctS(base[w]?.bench?.ret)}</td>`).join('')}<td class="num">${(base['12m']?.bench?.sharpe ?? 0).toFixed(2)}</td><td class="num">${pctS(base['3y']?.bench?.mdd, 0)}</td></tr></tbody></table>
-        <div class="muted small" style="padding:4px 16px">數字顏色：贏等權重全買為紅（漲色），輸為綠（跌色）。滑鼠移到數字上可看超額報酬。</div>
+      ${res ? `<div class="ai-verdict">${wfVerdict(wf, per)}<div class="muted small" style="margin-top:6px">選策略的方式：依${winsT(meth.wins)}的夏普值排名，每${per}重選一次${meta ? `（交叉測試 ${Object.keys(meta.methods).length} 種選法後，這個市場樣本外最好的做法）` : ''}；多數時段輸給等權重全買、或回撤超過 35% 的會被扣分。股票池用的是目前的大型股，回測報酬會偏高（倖存者偏差），所以重點看「有沒有贏等權重全買」。</div></div>
+        ${compareTable(res.by_strat.map((b) => ({ ...b, key: b.strat })), base, p.cfg.strat, '策略（各自最佳參數）')}
         ${meta ? `<div class="sec-title"><b>選策略方式比較</b><span>過去 ${meta.months} 個月樣本外：每次只用當時以前的資料選策略，持有到下次重選；等權重 ${pctS(meta.base.ew)}、大盤 ${pctS(meta.base.bench)}</span></div>
         <table class="tbl"><thead><tr><th class="l">看哪些期間</th><th class="l">多久重選</th><th>累積報酬</th><th>最大回撤</th><th>贏等權重的次數</th><th>前半段 vs 等權重</th><th>後半段 vs 等權重</th></tr></thead><tbody>
           ${meta.ranked.map((k) => { const m = meta.methods[k]; return `<tr class="${k === meta.best ? 'ai-in' : ''}"><td class="l">${winsT(m.wins)}${k === meta.best ? ' <span class="tag buy">採用</span>' : ''}</td><td class="l">${m.rebal === 'monthly' ? '每月' : '每季'}</td>
             <td class="num ${cls(m.total - meta.base.ew)}">${pctS(m.total)}</td><td class="num down">${pctS(m.mdd, 0)}</td><td class="num">${m.beat_ew} / ${m.periods}</td>${halves(m).map((x) => `<td class="num ${cls(x)}">${pctS(x)}</td>`).join('')}</tr>`; }).join('')}</tbody></table>
         <div class="ai-verdict" style="margin-top:8px">${stable ? `<span class="up">選法穩定</span>：採用的選法在前半段和後半段都贏過等權重全買。` : `<span class="down">選法不穩定</span>：採用的選法只有一半時間贏等權重全買，可能只是運氣；這個市場的 AI 建議請當參考，長期來看買進持有大型股不一定比較差。`}</div>` : ''}
         ${wf ? `<div class="sec-title"><b>滾動樣本外測試</b><span>每一${per}只用當時以前的資料選出第一名，持有下一${per}</span></div>
-        <table class="tbl"><thead><tr><th class="l">選策略的日期</th><th class="l">當時選中</th><th>下一季</th><th>等權重</th><th>大盤</th></tr></thead><tbody>
-          ${wf.rows.map((x) => `<tr><td class="l num">${new Date(x.from * 1000).toLocaleDateString('zh-TW')}</td><td class="l small">${esc(idText(x.pick))}</td><td class="num ${cls((x.ret || 0) - (x.ew || 0))}">${pctS(x.ret)}</td><td class="num">${pctS(x.ew)}</td><td class="num">${pctS(x.bench)}</td></tr>`).join('')}</tbody></table>` : ''}` : '<div class="empty">按右上角「重新研究」產生驗證結果（約 3～5 分鐘）</div>'}
-      <div class="sec-title"><b>AI 動作紀錄</b></div>
-      ${(p.log || []).length ? `<table class="tbl"><tbody>${p.log.map((x) => `<tr><td class="l num" style="width:120px">${new Date(x.t * 1000).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td class="l">${esc(x.msg)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">還沒有動作。開盤時 AI 會自動建倉，之後依調倉週期換股。</div>'}`;
+        <table class="tbl"><thead><tr><th class="l">選策略的日期</th><th class="l">當時選中</th><th>下一${per}</th><th>等權重</th><th>大盤</th></tr></thead><tbody>
+          ${wf.rows.map((x) => `<tr><td class="l num">${new Date(x.from * 1000).toLocaleDateString('zh-TW')}</td><td class="l small">${esc(idText(x.pick))}</td><td class="num ${cls((x.ret || 0) - (x.ew || 0))}">${pctS(x.ret)}</td><td class="num">${pctS(x.ew)}</td><td class="num">${pctS(x.bench)}</td></tr>`).join('')}</tbody></table>` : ''}` : '<div class="empty">按右上角「重新研究」產生驗證結果（約 5～10 分鐘）</div>'}
+      <div class="sec-title"><b>AI 長線倉動作紀錄</b></div>
+      ${logHtml(p.log, '還沒有動作。開盤時 AI 會檢查條件，符合就買進。')}`;
+  },
+  swingHtml(p) {
+    const S = p.swing, R = aiState.research || {}, res = R[state.mkt], sres = res?.swing, st = R.status || {};
+    if (!S) return '<div class="empty">沒有短線倉資料</div>';
+    const day = new Date(p.asof * 1000).toLocaleDateString('zh-TW'), c = S.cfg;
+    const heldSet = new Set(S.held.map((h) => h.code));
+    const opts = [`<option value="auto" ${S.auto ? 'selected' : ''}>自動：用研究第一名${sres ? '（' + swIdText(sres.best_id) + '）' : '（還沒研究，先用 20 日新高突破）'}</option>`]
+      .concat((sres?.top || []).map((t) => `<option value="${esc(t.id)}" ${!S.auto && t.id === swIdOf(c) ? 'selected' : ''}>${esc(swIdText(t.id))}</option>`)).join('');
+    const meth = res?.method || { rebal: 'quarterly' }, per = meth.rebal === 'monthly' ? '月' : '季', wf = sres?.walk_forward;
+    return `
+      <div class="cards">
+        <div class="card"><div class="k">短線策略</div><div class="v" style="font-size:18px">${esc(S.name)}</div><div class="s">${esc(S.desc)}</div></div>
+        <div class="card"><div class="k">出場條件</div><div class="s" style="margin-top:6px;line-height:1.6">${esc(swCfgText(c))}</div></div>
+        <div class="card"><div class="k">資料日期・股票池</div><div class="v num" style="font-size:18px">${day}</div><div class="s">${state.mkt === 'tw' ? '台股市值前' : '美股市值前'} ${p.universe} 檔</div></div>
+        <div class="card"><div class="k">AI 短線倉</div><div class="v" style="font-size:18px"><label class="chk big"><input type="checkbox" id="aiOnS" ${S.enabled ? 'checked' : ''}> ${S.enabled ? '自動交易中' : '已暫停'}</label></div>
+          <div class="s">${S.seen ? `已用 ${esc(S.seen)} 收盤資料檢查過` : '開盤後第一次檢查'}　<a href="#" data-go-paper="ai_s">查看帳戶 ›</a></div></div>
+      </div>
+      <div class="ai-row"><label class="muted small">使用策略</label><select class="tsel" id="aiCfgS">${opts}</select></div>
+      ${marketHtml(p)}
+      ${S.risk_off ? `<div class="ai-warn">大盤濾網（${esc(S.regime_text)}）擋住新進場；已持有的照自己的出場條件處理。</div>` : ''}
+      <div class="sec-title"><b>持有中</b><span>每天用收盤資料檢查出場訊號；停損、停利盤中觸價就賣</span></div>
+      ${S.held.length ? `<table class="tbl"><thead><tr><th class="l">名稱</th><th>類型</th><th>持有天數</th><th>成本</th><th>現價</th><th>報酬</th><th>停損價</th>${c.tp ? '<th>停利價</th>' : ''}<th class="l">出場訊號</th></tr></thead><tbody>
+        ${S.held.map((h) => { const q = state.quotes[h.code], px = q?.price, r = px && h.avg ? (px / h.avg - 1) * 100 : null;
+          return `<tr data-code="${esc(h.code)}"><td class="l">${nmCell(h.code, h.name)}</td><td>${KIND_T[h.kind] || ''}</td><td class="num">${h.days} / ${c.hold}</td><td class="num">${fmtP(h.avg)}</td><td class="num">${fmtP(px)}</td>
+            <td class="num ${cls(r || 0)}">${pctS(r, 2)}</td><td class="num">${h.stop ? fmtP(h.stop) : '--'}</td>${c.tp ? `<td class="num">${h.tp ? fmtP(h.tp) : '--'}</td>` : ''}
+            <td class="l small">${esc(h.exit_text)}${h.exit_now ? '　<b class="down">已成立，下次開盤賣</b>' : ''}</td></tr>`; }).join('')}</tbody></table>`
+        : '<div class="empty">目前沒有持股</div>'}
+      <div class="sec-title"><b>今日進場訊號</b><span>以 ${day} 收盤資料判斷，共 ${S.n_signals} 檔符合；有空位時依序買進</span></div>
+      ${S.signals.length ? `<table class="tbl"><thead><tr><th class="l">名稱</th><th>類型</th><th>收盤</th><th>現價</th><th>近 5 日</th><th>近一月</th><th>RSI</th><th>量比</th><th class="l">理由</th></tr></thead><tbody>
+        ${S.signals.map((r) => { const q = state.quotes[r.code]; return `<tr data-code="${esc(r.code)}"><td class="l">${nmCell(r.code, r.name)}${heldSet.has(r.code) ? ' <span class="tag buy">持有</span>' : ''}</td><td>${KIND_T[r.kind] || ''}</td>
+          <td class="num">${fmtP(r.price)}</td><td class="num ${q ? cls(chgOf(q).d) : ''}">${q ? fmtP(q.price) : '--'}</td><td class="num ${cls(r.r5)}">${pctS(r.r5)}</td><td class="num ${cls(r.r20)}">${pctS(r.r20)}</td>
+          <td class="num">${r.rsi != null ? r.rsi.toFixed(0) : '--'}</td><td class="num">${r.vr.toFixed(1)}</td><td class="l small">${esc(r.reason)}</td></tr>`; }).join('')}</tbody></table>`
+        : '<div class="empty">今天沒有股票符合進場條件</div>'}
+      <div class="sec-title"><b>驗證結果</b><span>${sres ? `研究於 ${new Date(res.updated * 1000).toLocaleString('zh-TW')}・${sres.n_cfgs} 組設定` : '還沒有短線研究結果'}${st.running ? '・<b class="up">重新研究中…</b>' : st.msg ? '・' + esc(st.msg) : ''}</span></div>
+      ${sres ? `${robustHtml(sres.robust, sres.robust_ok, '參數小改（持股數、停損、停利、持有天數）成績差不多，不是剛好的尖峰')}
+        <div class="ai-verdict">${wfVerdict(wf, per)}<div class="muted small" style="margin-top:6px">短線倉通常不會一直滿倉（沒有訊號時拿現金），所以多頭時報酬常輸給買進持有，優點是回撤比較小。重點看樣本外和壓力測試。</div></div>
+        ${compareTable(sres.by_rule.map((b) => ({ ...b, key: b.entry })), sres.base || {}, c.entry, '進場規則（各自最佳參數）')}
+        ${wf ? `<div class="sec-title"><b>滾動樣本外測試</b><span>每一${per}只用當時以前的資料選出第一名，持有下一${per}</span></div>
+        <table class="tbl"><thead><tr><th class="l">選策略的日期</th><th class="l">當時選中</th><th>下一${per}</th><th>等權重</th><th>大盤</th></tr></thead><tbody>
+          ${wf.rows.map((x) => `<tr><td class="l num">${new Date(x.from * 1000).toLocaleDateString('zh-TW')}</td><td class="l small">${esc(swIdText(x.pick))}</td><td class="num ${cls((x.ret || 0) - (x.ew || 0))}">${pctS(x.ret)}</td><td class="num">${pctS(x.ew)}</td><td class="num">${pctS(x.bench)}</td></tr>`).join('')}</tbody></table>` : ''}`
+        : '<div class="empty">按右上角「重新研究」產生短線的驗證結果（約 5～10 分鐘）</div>'}
+      <div class="sec-title"><b>AI 短線倉動作紀錄</b></div>
+      ${logHtml(S.log, '還沒有動作。開盤時有符合進場條件的股票就會買進。')}`;
   },
 };
 $('#aiBody').addEventListener('click', (e) => {
-  if (e.target.id === 'aiGoPaper') { e.preventDefault(); state.paperAcct = 'ai'; store.set('tw.paperAcct', 'ai'); setView('paper'); return; }
+  const go = e.target.closest('[data-go-paper]');
+  if (go) { e.preventDefault(); state.paperAcct = go.dataset.goPaper; store.set('tw.paperAcct', state.paperAcct); setView('paper'); return; }
+  const bk = e.target.closest('[data-book]');
+  if (bk) { aiState.book = bk.dataset.book; store.set('tw.aiBook', aiState.book); PAGES.ai.render(); return; }
   const r = e.target.closest('tr[data-code]'); if (r) { selectCode(r.dataset.code); setView('chart'); }
 });
 $('#aiBody').addEventListener('change', async (e) => {
-  if (e.target.id === 'aiOn') { const r = await post('/api/ai/config', { mkt: state.mkt, enabled: e.target.checked }); toast(r.enabled ? 'AI 模擬倉已啟用' : 'AI 模擬倉已暫停'); PAGES.ai.load(); }
+  if (e.target.id === 'aiOn' || e.target.id === 'aiOnS') {
+    const swing = e.target.id === 'aiOnS', r = await post('/api/ai/config', { mkt: state.mkt, book: swing ? 'swing' : 'long', enabled: e.target.checked });
+    toast(`AI ${swing ? '短線' : '長線'}倉${r.enabled ? '已啟用' : '已暫停'}`); PAGES.ai.load();
+  }
   if (e.target.id === 'aiCfg') {
     const v = e.target.value; let cfg = 'auto';
-    if (v !== 'auto') { const [s, t, rb, sl, g] = v.split('|'); cfg = { strat: s, top: +t.slice(3), rebal: +rb.slice(1), stop: +sl.slice(2), regime: g === 'regime' ? 'ma200' : g === 'all' ? 'none' : g }; }
-    await post('/api/ai/config', { mkt: state.mkt, cfg }); toast('策略已更新，下次調倉生效'); PAGES.ai.load(true);
+    if (v !== 'auto') { const [s, t, k, sl, g] = v.split('|'); cfg = { strat: s, top: +t.slice(3), keep: +k.slice(1), stop: +sl.slice(2), regime: g === 'regime' ? 'ma200' : g === 'all' ? 'none' : g }; }
+    await post('/api/ai/config', { mkt: state.mkt, cfg }); toast('長線策略已更新，下次每日檢查生效'); PAGES.ai.load(true);
+  }
+  if (e.target.id === 'aiCfgS') {
+    const v = e.target.value; let cfg = 'auto';
+    if (v !== 'auto') { const [en, t, sl, tp, tr, h, g] = v.split('|'); cfg = { entry: en, top: +t.slice(3), sl: +sl.slice(2), tp: +tp.slice(2), trail: +tr.slice(2), hold: +h.slice(1), regime: g }; }
+    await post('/api/ai/config', { mkt: state.mkt, book: 'swing', cfg }); toast('短線策略已更新，下次每日檢查生效'); PAGES.ai.load(true);
   }
 });
 $('#aiRefresh').addEventListener('click', () => PAGES.ai.load(true));
-$('#aiRun').addEventListener('click', async () => { const r = await post('/api/ai/run', { mkt: state.mkt }); toast(r.msg, 6000); loadPaper(); PAGES.ai.load(); });
+$('#aiRun').addEventListener('click', async () => { const r = await post('/api/ai/run', { mkt: state.mkt }); toast(r.msg, 8000); loadPaper(); PAGES.ai.load(); });
 $('#aiResearch').addEventListener('click', async () => {
   const r = await post('/api/ai/research/run', { mkt: 'all' }); toast(r.msg, 5000);
   if (r.ok) { const t = setInterval(async () => { const x = await api('/api/ai/research').catch(() => null); if (x && !x.status?.running) { clearInterval(t); toast(x.status?.msg || '研究完成'); PAGES.ai.load(true); } }, 10000); }
