@@ -482,6 +482,7 @@ $('#mtGrid').addEventListener('click', (e) => { const b = e.target.closest('[dat
 
 /* ---------- AI 選股 ---------- */
 const aiState = { picks: null, research: null, loading: false };
+const WT = { '1m': '1 個月', '3m': '3 個月', '6m': '6 個月', '12m': '12 個月', '3y': '3 年' }, winsT = (ws) => '近 ' + ws.map((w) => WT[w]).join('＋');
 const pctS = (v, d = 1) => (v == null || isNaN(v) ? '--' : `${v > 0 ? '+' : ''}${(+v).toFixed(d)}%`);
 const REG = { none: '不看大盤', ma200: '大盤跌破 200 日線就空手', breadth: '市場廣度不足就空手', ftd: '跌破 200 日線空手、出現追蹤日提早進場' };
 const REG_S = { none: '不看大盤', ma200: '200 日線濾網', breadth: '廣度濾網', ftd: '追蹤日濾網', regime: '200 日線濾網', all: '不看大盤' };
@@ -571,7 +572,6 @@ PAGES.ai = {
       .concat((res?.top || []).filter((t) => t.id.split('|')[2].startsWith('k')).map((t) => `<option value="${esc(t.id)}" ${!p.auto && t.id === curId ? 'selected' : ''}>${esc(idText(t.id))}</option>`)).join('');
     const wf = res?.walk_forward, base = res?.base || {};
     const meth = res?.method || { wins: ['6m', '12m'], rebal: 'quarterly' }, per = meth.rebal === 'monthly' ? '月' : '季';
-    const WT = { '1m': '1 個月', '3m': '3 個月', '6m': '6 個月', '12m': '12 個月', '3y': '3 年' }, winsT = (ws) => '近 ' + ws.map((w) => WT[w]).join('＋');
     const meta = R.meta?.[state.mkt];
     // 前後兩半各自跟等權重比：兩半都贏才算穩定，只贏一半可能是運氣
     const comp = (rs, k) => (rs.reduce((a, x) => a * (1 + (x[k] || 0) / 100), 1) - 1) * 100;
@@ -651,7 +651,7 @@ PAGES.ai = {
         : '<div class="empty">今天沒有股票符合進場條件</div>'}
       <div class="sec-title"><b>驗證結果</b><span>${sres ? `研究於 ${new Date(res.updated * 1000).toLocaleString('zh-TW')}・${sres.n_cfgs} 組設定` : '還沒有短線研究結果'}${st.running ? '・<b class="up">重新研究中…</b>' : st.msg ? '・' + esc(st.msg) : ''}</span></div>
       ${sres ? `${robustHtml(sres.robust, sres.robust_ok, '參數小改（持股數、停損、持有天數、閒置資金停不停 ETF）成績差不多，不是剛好的尖峰')}
-        <div class="ai-verdict">${wfVerdict(wf, per)}<div class="muted small" style="margin-top:6px">短線倉不會一直滿倉，沒有訊號時拿現金（或選擇把閒置資金停在大盤 ETF），所以多頭時報酬常跟不上買進持有。進場規則只留事件研究裡有優勢的：每個訊號各自模擬，前兩年找、後兩年驗證。重點看樣本外和壓力測試。</div></div>
+        <div class="ai-verdict">${wfVerdict(wf, per)}<div class="muted small" style="margin-top:6px">短線倉不會一直滿倉，沒有訊號時拿現金（或選擇把閒置資金停在大盤 ETF），所以多頭時報酬常跟不上買進持有。進場規則只留事件研究裡有優勢的：每個訊號各自模擬，前兩年找、後兩年驗證。${sres.wins ? `選策略的方式：依${winsT(sres.wins)}的夏普值排名，每${per}重選一次（短線交易筆數少，只看 3 個月樣本不夠）。` : ''}重點看樣本外和壓力測試。</div></div>
         ${compareTable(sres.by_rule.map((b) => ({ ...b, key: b.entry })), sres.base || {}, c.entry, '進場規則（各自最佳參數）')}
         ${wf ? `<div class="sec-title"><b>滾動樣本外測試</b><span>每一${per}只用當時以前的資料選出第一名，持有下一${per}</span></div>
         <table class="tbl"><thead><tr><th class="l">選策略的日期</th><th class="l">當時選中</th><th>下一${per}</th><th>等權重</th><th>大盤</th></tr></thead><tbody>

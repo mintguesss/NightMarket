@@ -6,7 +6,7 @@
   3. 滾動式樣本外測試：每次只用當時以前的資料選策略，再看下一季的真實表現（檢查是不是過度擬合）
 結果寫到 DATA_DIR/ai_research.json，網頁「AI 選股」頁會讀取。
 
-用法：py tools/pick_research.py [tw|us|all]
+用法：py tools/pick_research.py [tw|us|all] [swing]（加 swing 只重跑短線倉）
 """
 import itertools
 import json
@@ -33,6 +33,8 @@ WINDOWS = [(k, v, 0.2) for k, v in LEN.items()]  # 顯示用的時間窗
 # 選策略用的評分（看哪些期間）與多久重選一次：各市場不同，由 tools/meta_research.py 的交叉測試決定（ai_meta.json）
 DEFAULT_METHOD = {"wins": ["6m", "12m"], "rebal": "quarterly"}
 LONG = [("12m", 252, 0.5), ("3y", 756, 0.5)]
+# 短線倉選策略固定看近 6＋12 個月：短線一季只有幾十筆交易，只看 3 個月樣本太少（滾動測試中兩個市場都比 3 個月版本好）
+SWING_WINS = [("6m", 126, 0.5), ("12m", 252, 0.5)]
 HOLD = {"monthly": 21, "quarterly": 63}
 
 
@@ -275,35 +277,54 @@ def run_swing(mkt, data, feats, bench, meth, base, t0):
     """短線倉：同樣的評分、壓力測試與滾動樣本外驗證。"""
     print(f"[{mkt}] 短線倉：回測 {len(list(swing_configs()))} 組設定")
     res, _ = evaluate(mkt, data, feats, bench, len(bench) - 1, book="swing")
-    best, checks, order, total = robust_choose(mkt, data, feats, bench, len(bench) - 1, res, select_windows(mkt), book="swing")
+    best, checks, order, total = robust_choose(mkt, data, feats, bench, len(bench) - 1, res, SWING_WINS, book="swing")
     print(f"[{mkt}] 短線倉採用 {best}（{'通過' if checks.get(best, {}).get('ok') else '未全部通過'}壓力測試）")
     hold = HOLD[meth["rebal"]]
-    wf = walk_forward(mkt, data, feats, bench, steps=378 // hold, hold=hold, book="swing")
+    wf = walk_forward(mkt, data, feats, bench, steps=378 // hold, hold=hold, wins=SWING_WINS, book="swing")
     print(f"[{mkt}] 短線倉樣本外串接：{wf['total']:+.1f}%  等權 {wf['ew_total']:+.1f}%  大盤 {wf['bench_total']:+.1f}%  （{time.time() - t0:.0f} 秒）")
     by_rule = {}
     for i in order:
         k = res[i]["cfg"]["entry"]
         by_rule.setdefault(k, {"id": i, "score": total[i], "win": res[i]["win"]})
-    return {"n_cfgs": len(res), "best": res[best]["cfg"], "best_id": best, "robust": checks.get(best), "robust_ok": bool(checks.get(best, {}).get("ok")),
+    return {"n_cfgs": len(res), "wins": [k for k, _, _ in SWING_WINS], "best": res[best]["cfg"], "best_id": best, "robust": checks.get(best), "robust_ok": bool(checks.get(best, {}).get("ok")),
             "top": [{"id": i, "score": total[i], "cfg": res[i]["cfg"], "win": res[i]["win"]} for i in order[:15]],
             "by_rule": [{"entry": k, "name": PK.SWING[k]["name"], "desc": PK.SWING[k]["desc"], **v} for k, v in by_rule.items()],
             "base": base, "walk_forward": wf}
 
 
-def run_all(which="all"):
+def swing_only(mkt):
+    """只重跑短線倉（長線結果沿用），改了短線規則時用。"""
+    t0 = time.time()
+    data, bench = load_data(mkt, universe(mkt))
+    feats = {c: PK.features(b) for c, b in data.items()}
+    PK.add_rs(data, feats)
+    end = len(bench) - 1
+    base = {}
+    for name, n, _ in WINDOWS:
+        st = bench[max(0, end - n)]["t"]
+        base[name] = {"ew": PK.stats(PK.ew_equity(data, st, bench[end]["t"])), "bench": PK.stats(PK.bench_equity(bench, st, bench[end]["t"]))}
+    return run_swing(mkt, data, feats, bench, method(mkt), base, t0)
+
+
+def run_all(which="all", part="all"):
     path = os.path.join(S.DATA_DIR, "ai_research.json")
     out = {}
     for m in (["tw", "us"] if which == "all" else [which]):
-        r = run(m)
+        r = swing_only(m) if part == "swing" else run(m)
         try:  # 寫入前重新讀檔再合併：台股、美股可能同時在跑
             out = json.load(open(path, encoding="utf-8"))
         except (OSError, ValueError):
             out = {}
-        out[m] = r
+        if part == "swing":
+            if m not in out:
+                continue
+            out[m]["swing"] = r
+        else:
+            out[m] = r
         json.dump(out, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("已寫入", path)
     return out
 
 
 if __name__ == "__main__":
-    run_all(sys.argv[1] if len(sys.argv) > 1 else "all")
+    run_all(sys.argv[1] if len(sys.argv) > 1 else "all", sys.argv[2] if len(sys.argv) > 2 else "all")
