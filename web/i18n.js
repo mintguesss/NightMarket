@@ -191,7 +191,7 @@ I18N_RULES.push(
   [/^理由：(.+)$/, (m, a) => 'Reason: ' + a],
 );
 Object.assign(I18N_EN, {
-  '樣本外有效': 'Works out of sample', '樣本外沒有贏': 'Does not win out of sample',
+  '樣本外有效': 'Works out of sample', '樣本外沒有贏': 'Does not win out of sample', '樣本外贏大盤': 'Beats the index out of sample',
   '選策略的方式：依近 6 個月與 12 個月的夏普值排名（滾動測試中比加入 3 個月或 3 年的版本好）；多數時段輸給等權重全買、或回撤超過 35% 的會被扣分。股票池用的是目前的大型股，回測報酬會偏高（倖存者偏差），所以重點看「有沒有贏等權重全買」。':
     'How the strategy is chosen: ranked by Sharpe ratio over the last 6 and 12 months (this beat versions that also weigh 3 months or 3 years in the walk-forward test); configurations that lose to equal-weight in most windows or draw down more than 35% are penalized. The universe is today\'s large caps, so backtest returns are inflated by survivorship bias — what matters is whether it beats the equal-weight universe.',
   '每一季只用當時以前的資料選出第一名，持有下一季': 'Each quarter, pick the winner using only past data, then hold it for the next quarter',
@@ -201,7 +201,7 @@ I18N_RULES.push(
   [/^修正中：反彈嘗試第 (\d+) 天，等待追蹤日（第 4～10 天大漲 1.25% 以上且量增）$/, 'Correction: rally attempt day $1, waiting for a follow-through day (day 4–10, up 1.25%+ on higher volume)'],
   [/^修正中，但已出現追蹤日（第 (\d+) 天），底部確認$/, 'Correction, but a follow-through day appeared (day $1) — bottom confirmed'],
   [/^目前的大盤濾網（(.+)）判定空手，下次調倉會全部出場；名單仍照常列出供參考。$/, (m, a) => `The market filter (${I18N_EN[a] || a}) says cash: everything is sold at the next rebalance. Picks are still listed for reference.`],
-  [/^成本加重（每邊滑價 0.3%）後，近 3 年仍贏等權重全買 (\S+)$/, 'With costs raised (0.3% slippage per side) it still beats equal-weight over 3 years by $1'],
+  [/^成本加重（每邊滑價 ([\d.]+)%）後，近 3 年仍贏等權重全買 (\S+)$/, 'With costs raised ($1% slippage per side) it still beats equal-weight over 3 years by $2'],
   [/^逐年有一半以上贏等權重全買：(\d+) \/ (\d+) 年（(.+)）$/, 'Beats equal-weight in at least half the years: $1 / $2 ($3)'],
   [/^近 3 年 (\d+) 筆出場交易（至少 30 筆才有統計意義）$/, '$1 closed trades in 3 years (30+ needed to be meaningful)'],
   [/^(\d+) 個交易日後：平均$/, '+$1 trading days: average'],
@@ -219,7 +219,7 @@ Object.assign(I18N_EN, {
 Object.assign(I18N_EN, {
   // 短線規則
   '強勢股急跌': 'Dip in a strong stock', '20 日新高突破': '20-day breakout', '突破＋拉回': 'Breakout + pullback', '強勢股突破抱波段': 'Leader breakout, ride the trend',
-  '盤整收斂後突破': 'Tight-range breakout', '強勢股回測月線': 'Leader pullback to 20MA', '強勢股超賣反彈': 'Leader 2-day RSI dip',
+  '盤整收斂後突破': 'Tight-range breakout', '強勢股回測月線': 'Leader pullback to 20MA', '強勢股超賣反彈': 'Leader 2-day RSI dip', '多頭急跌買進': 'Buy a sharp dip in an uptrend',
   '強勢突破': 'Leader breakout', '收斂突破': 'Tight breakout', '回測月線': '20MA pullback', '強勢超賣': 'Leader dip', '突破': 'Breakout', '拉回': 'Pullback', '急跌': 'Dip',
   '相對強度': 'RS rank', '跌破 50 日線': 'Close below the 50-day MA', '收盤高過前一天高點': 'Close above the prior day high', '跌破 10 日線': 'Close below the 10-day MA',
   '閒置停 ETF': 'idle cash in ETF', '不設停損': 'no stop loss',

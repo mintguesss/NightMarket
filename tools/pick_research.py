@@ -23,11 +23,13 @@ BENCH = {"tw": "0050", "us": "US.SPY"}
 # 長線倉：不固定調倉，每天檢查；keep＝排名掉出前 top×keep 名才賣
 GRID = {"strat": list(PK.STRATS), "top": [5, 10], "keep": [2, 4], "stop": [0, 10], "regime": list(PK.REGIMES)}
 # 短線倉：符合進場條件就買，出場看訊號、停損、最長持有天數。
-# 進場規則只放事件研究（每個訊號各自模擬、前兩年找後兩年驗證）至少一個市場有優勢的；
-# 停利、移動停利在事件研究裡都讓結果變差（砍掉大賺的那幾筆），所以不放進網格。
+# 每個市場只放在自己市場的事件研究（tools/swing_events.py：每個訊號各自模擬、前兩年找後兩年驗證）有優勢的進場規則：
+#   台股：強勢股突破類（證交稅讓來回成本約 0.78%，持有幾天的均值回歸扣完成本沒有優勢）
+#   美股：強勢股／多頭中的急跌反彈（突破類在美股大型股扣完成本沒有優勢）
+# 規則以外的參數兩個市場一樣。停利、移動停利在事件研究裡都讓結果變差（砍掉大賺的那幾筆），不放進網格。
 # sl："a2"＝2 倍 ATR；park＝閒置資金停在大盤 ETF（0050／SPY）
-SWING_ENTRIES = ["breakout", "rs_break", "tight_break", "trend_pull", "rs_rsi2"]
-SWING_GRID = {"entry": SWING_ENTRIES, "top": [5, 10], "sl": [0, 8, "a2"], "hold": [5, 20, 60], "park": [0, 1], "regime": ["none", "ftd"]}
+SWING_ENTRIES = {"tw": ["breakout", "rs_break", "tight_break", "trend_pull"], "us": ["rs_rsi2", "dip_buy"]}
+SWING_GRID = {"top": [5, 10], "sl": [0, 8, "a2"], "hold": [5, 20, 60], "park": [0, 1], "regime": ["none", "ftd"]}
 LEN = {"1m": 21, "3m": 63, "6m": 126, "12m": 252, "3y": 756}
 WINDOWS = [(k, v, 0.2) for k, v in LEN.items()]  # 顯示用的時間窗
 # 選策略用的評分（看哪些期間）與多久重選一次：各市場不同，由 tools/meta_research.py 的交叉測試決定（ai_meta.json）
@@ -89,9 +91,10 @@ def cfg_id(c):
     return f"{c['strat']}|top{c['top']}|k{c.get('keep', 2)}|sl{c['stop']}|{PK.regime_mode(c['regime'])}"
 
 
-def swing_configs():
-    keys = list(SWING_GRID)
-    for vals in itertools.product(*(SWING_GRID[k] for k in keys)):
+def swing_configs(mkt="tw"):
+    grid = {"entry": SWING_ENTRIES[mkt], **SWING_GRID}
+    keys = list(grid)
+    for vals in itertools.product(*(grid[k] for k in keys)):
         yield dict(zip(keys, vals), tp=0, trail=0)
 
 
@@ -101,8 +104,8 @@ def swing_id(c):
 
 # 兩種倉位共用的研究流程：回測函式、設定清單、設定代號、參數鄰居
 BOOKS = {
-    "long": {"bt": PK.portfolio_backtest, "cfgs": lambda: list(configs()), "id": cfg_id},
-    "swing": {"bt": PK.swing_backtest, "cfgs": lambda: list(swing_configs()), "id": swing_id},
+    "long": {"bt": PK.portfolio_backtest, "cfgs": lambda mkt: list(configs()), "id": cfg_id},
+    "swing": {"bt": PK.swing_backtest, "cfgs": lambda mkt: list(swing_configs(mkt)), "id": swing_id},
 }
 
 
@@ -115,7 +118,7 @@ def evaluate(mkt, data, feats, bench, end_i, windows=WINDOWS, cfgs=None, book="l
         st = bench[max(0, end_i - n)]["t"]
         base[name] = {"ew": PK.stats(PK.ew_equity(data, st, end_t)), "bench": PK.stats(PK.bench_equity(bench, st, end_t))}
     B = BOOKS[book]
-    for cfg in (cfgs or B["cfgs"]()):
+    for cfg in (cfgs or B["cfgs"](mkt)):
         cfg = dict(cfg, mkt=mkt)
         out = {}
         for name, n, _ in windows:
@@ -149,7 +152,9 @@ def score(res, windows=WINDOWS):
 
 
 # ---------------- 壓力測試（找「最不容易壞」而不是「紙上賺最多」的策略） ----------------
-STRESS_SLIP = 0.003  # 每邊 0.3% 滑價＝預設成本的三倍
+# 成本加重的壓力測試：台股每邊滑價 0.3%（預設三倍；跳動單位大、有證交稅）；
+# 美股大型股價差通常只有 0.01～0.05%、沒有交易稅，預設 0.1% 已經偏保守，壓力測試用兩倍 0.2%
+STRESS_SLIP = {"tw": 0.003, "us": 0.002}
 
 
 def yearly(pts):
@@ -174,7 +179,7 @@ def neighbors(i, ids):
 
 def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20, book="long"):
     """依評分由高到低檢查，第一個通過四項壓力測試的就採用：
-    1. 成本加重（每邊滑價 0.3%）後，近 3 年仍贏等權重全買
+    1. 成本加重（台股每邊滑價 0.3%、美股 0.2%）後，近 3 年仍贏等權重全買
     2. 逐年看，至少一半的年份贏等權重全買（不靠一兩段大行情）
     3. 參數鄰居的平均評分沒有明顯比較差（是一片高原，不是剛好的尖峰）
     4. 近 3 年至少 30 筆出場交易（樣本夠）
@@ -187,14 +192,14 @@ def robust_choose(mkt, data, feats, bench, end_i, res, wins, topk=20, book="long
         # 前 topk 名都過不了成本測試，就繼續往後找，直到有一組成本加重後還站得住
         if k >= topk and any(c["pass"]["cost"] for c in checks.values()):
             break
-        r = BOOKS[book]["bt"](data, feats, bench, dict(res[i]["cfg"], slip=STRESS_SLIP), st, et)
+        r = BOOKS[book]["bt"](data, feats, bench, dict(res[i]["cfg"], slip=STRESS_SLIP[mkt]), st, et)
         if not r:
             continue
         sr = PK.stats(r["equity"]).get("ret", 0); y = yearly(r["equity"])
         yrs = [k for k in y if k in ew_y]; beat = sum(1 for k in yrs if y[k] > ew_y[k])
         nb = neighbors(i, res)
         nb_avg = sum(total[j] for j in nb) / len(nb) if nb else total[i]
-        ck = {"stress_ret": sr, "stress_excess": sr - ew_ret, "years": len(yrs), "years_beat": beat, "trades": len(r["closed"]),
+        ck = {"stress_ret": sr, "stress_excess": sr - ew_ret, "slip": STRESS_SLIP[mkt], "years": len(yrs), "years_beat": beat, "trades": len(r["closed"]),
               "nb_avg": nb_avg, "score": total[i],
               "yearly": {str(k): [y[k] * 100, ew_y[k] * 100] for k in yrs}}
         ck["pass"] = {"cost": ck["stress_excess"] > 0, "years": bool(yrs) and beat * 2 >= len(yrs),
@@ -275,7 +280,7 @@ def run(mkt):
 
 def run_swing(mkt, data, feats, bench, meth, base, t0):
     """短線倉：同樣的評分、壓力測試與滾動樣本外驗證。"""
-    print(f"[{mkt}] 短線倉：回測 {len(list(swing_configs()))} 組設定")
+    print(f"[{mkt}] 短線倉：回測 {len(list(swing_configs(mkt)))} 組設定")
     res, _ = evaluate(mkt, data, feats, bench, len(bench) - 1, book="swing")
     best, checks, order, total = robust_choose(mkt, data, feats, bench, len(bench) - 1, res, SWING_WINS, book="swing")
     print(f"[{mkt}] 短線倉採用 {best}（{'通過' if checks.get(best, {}).get('ok') else '未全部通過'}壓力測試）")

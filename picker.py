@@ -71,6 +71,9 @@ def features(bars):
             # 跳空（今天開盤 ÷ 昨天收盤）、昨天的 2 日 RSI、前一年最高價（不含今天，用來判斷收盤創一年新高）
             "gap": (bars[i]["o"] / c[i - 1] - 1) if c[i - 1] and bars[i].get("o") else 0, "rsi2p": rsi2[i - 1],
             "h250p": max(h[i - 250:i]),
+            # 7 日收盤最低／最高（Connors Double 7s）、連續幾天高點與低點都比前一天低（3 日高低點法，最多算到 5）
+            "cmin7": min(c[i - 6:i + 1]), "cmax7": max(c[i - 6:i + 1]),
+            "lower": next((k for k in range(5) if not (h[i - k] < h[i - k - 1] and lo[i - k] < lo[i - k - 1])), 5),
         }
     return out
 
@@ -383,6 +386,9 @@ SWING = {
     "rs_rsi2": {"name": "強勢股超賣反彈", "desc": "相對強度前 30%、在 200 日線上、2 日 RSI 跌到 10 以下；收盤高過前一天高點就賣（Connors 短線均值回歸，只做強勢股）",
                 "entry": lambda f: f.get("rs", 0) >= 70 and f["c"] > f["ma200"] and f["rsi2"] is not None and f["rsi2"] < 10,
                 "score": lambda f: f.get("rs", 0), "exit": lambda f: f["c"] > f["ph"]},
+    "dip_buy": {"name": "多頭急跌買進", "desc": "股價在 200 日線上、5 天跌超過 8%（多頭中的恐慌賣壓）；收盤高過前一天高點就賣（同時有多檔時先買跌最多的）",
+                "entry": lambda f: f["c"] > f["ma200"] and f["r5"] < -0.08,
+                "score": lambda f: -f["r5"], "exit": lambda f: f["c"] > f["ph"]},
 }
 
 

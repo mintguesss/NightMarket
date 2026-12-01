@@ -2382,7 +2382,8 @@ def ai_picks_api(mkt, refresh=False):
 
 
 SWING_EXIT_TEXT = {"rsi2": "收盤站回 5 日線", "pullback": "RSI 回到 55 以上", "breakout": "跌破 10 日線", "rs_break": "跌破 50 日線",
-                   "tight_break": "跌破 50 日線", "trend_pull": "跌破 50 日線", "rs_rsi2": "收盤高過前一天高點"}
+                   "tight_break": "跌破 50 日線", "trend_pull": "跌破 50 日線", "rs_rsi2": "收盤高過前一天高點",
+                   "dip_buy": "收盤高過前一天高點"}
 
 
 def _stop_text(v):
