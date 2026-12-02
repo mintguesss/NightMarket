@@ -35,6 +35,16 @@ const IND = (() => {
       calc(b, p) { const m = sma(b.map((x) => x.c), +p.n); return { lines: [{ name: 'ENV', color: '#f5a524', vals: m }, { name: '+', color: '#26c6da', vals: m.map((v) => (v == null ? null : v * (1 + p.pct / 100))) }, { name: '-', color: '#26c6da', vals: m.map((v) => (v == null ? null : v * (1 - p.pct / 100))) }] }; } },
   };
 
+  // 波動範圍（扇形）：用過去報酬的波動度估算未來 h 根 K 棒的可能區間。漂移設為 0，只畫範圍、不猜方向
+  function fan(b, h, look) {
+    const c = b.map((x) => x.c), n = Math.min(look, c.length - 1);
+    if (n < 30) return null;
+    const r = []; for (let i = c.length - n; i < c.length; i++) if (c[i - 1] > 0 && c[i] > 0) r.push(Math.log(c[i] / c[i - 1]));
+    const m = r.reduce((s, x) => s + x, 0) / r.length, sd = Math.sqrt(r.reduce((s, x) => s + (x - m) ** 2, 0) / (r.length - 1));
+    const p0 = c[c.length - 1], at = (z) => Array.from({ length: h + 1 }, (_, k) => p0 * Math.exp(z * sd * Math.sqrt(k)));
+    return { sd, p0, n: r.length, bands: [{ z: 1.645, p: 95 }, { z: 0.674, p: 75 }, { z: 0, p: 50 }, { z: -0.674, p: 25 }, { z: -1.645, p: 5 }].map((x) => ({ ...x, vals: at(x.z) })) };
+  }
+
   // 副圖指標
   const SUB = {
     VOL: { name: 'VOL', params: [{ k: 'm1', label: '均量1', v: 5 }, { k: 'm2', label: '均量2', v: 10 }],
@@ -90,5 +100,5 @@ const IND = (() => {
   }
   function set(key, obj) { params[key] = obj; try { localStorage.setItem('tw.indParams', JSON.stringify(params)); } catch {} }
   function reset(key) { delete params[key]; try { localStorage.setItem('tw.indParams', JSON.stringify(params)); } catch {} }
-  return { MAIN, SUB, get, set, reset, sma, ema };
+  return { MAIN, SUB, fan, get, set, reset, sma, ema };
 })();

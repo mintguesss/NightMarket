@@ -89,7 +89,7 @@ const state = {
   ticket: { side: 'buy', type: 'limit', unit: 1000, price: '', qty: 1 },
   magnet: store.get('tw.magnet2', false), // 預設關閉磁吸，畫線完全自由
   autoKinds: store.get('tw.autoDraw', []),
-  extHours: store.get('tw.extHours', true), regular: [], postEnd: null, sessMode: store.get('tw.sessMode', 'auto'), sessShown: null, tickWin: null,
+  fan: store.get('tw.fan', false), extHours: store.get('tw.extHours', true), regular: [], postEnd: null, sessMode: store.get('tw.sessMode', 'auto'), sessShown: null, tickWin: null,
 };
 const PER_MKT = new Set(['watch', 'groups']);
 const save = (k) => store.set('tw.' + k + (PER_MKT.has(k) ? '.' + state.mkt : ''), state[k]);
@@ -246,7 +246,7 @@ new ResizeObserver(([e]) => {
   const w = e.contentRect.width, was = paneW; paneW = w;
   if (was >= 50 || w < 50 || !state.bars?.length) return;
   if (PERIODS[state.period].line) mainChart.timeScale().fitContent();
-  else { const n = state.bars.length; mainChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + 4 }); }
+  else { const n = state.bars.length; mainChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + rightPad() }); }
 }).observe($('#chartMain'));
 const draw = new Drawings($('#paneMain'), mainChart, {
   series: () => primary, bars: () => state.bars, off: () => state.dOff, magnet: () => state.magnet,
@@ -273,6 +273,29 @@ function addLine(chart, list, l, bars) {
   const s = mkSeries(chart, list, 'Line', { color: l.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
     lineStyle: l.dash ? 2 : 0, ...(l.dots ? { lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 1.5 } : {}) });
   s.setData(lineData(bars, l.vals)); return s; // 先登記再塞資料：塞資料出錯時，下次重畫仍會把它清掉
+}
+// 波動範圍：日K 看未來 20 個交易日、週K 13 週、月K 6 個月；用過去約一年（週K 兩年、月K 五年）的波動度
+const FAN = { D: { h: 20, look: 250 }, W: { h: 13, look: 104 }, M: { h: 6, look: 60 } };
+const rightPad = () => (state.fan && FAN[state.period] ? FAN[state.period].h + 3 : 4);
+function futureTimes(t, h, period) {
+  const out = []; let x = t;
+  for (let k = 0; k < h; k++) {
+    if (period === 'D') { do { x += 86400; } while ([0, 6].includes(new Date((x + state.off) * 1000).getUTCDay())); }
+    else if (period === 'W') x += 7 * 86400;
+    else { const d = new Date((x + state.off) * 1000); d.setUTCMonth(d.getUTCMonth() + 1); x = d.getTime() / 1000 - state.off; }
+    out.push(x);
+  }
+  return out;
+}
+function addFan(bars) {
+  const cfg = FAN[state.period], f = IND.fan(bars, cfg.h, cfg.look); if (!f) return;
+  const t0 = bars[bars.length - 1].t, ts = [t0, ...futureTimes(t0, cfg.h, state.period)];
+  f.bands.forEach((b) => {
+    const outer = Math.abs(b.z) > 1, mid = b.z === 0;
+    const s = mkSeries(mainChart, mainSeries, 'Line', { color: mid ? '#7d8494' : '#9b7fd4', lineWidth: 1, lineStyle: mid ? 1 : outer ? 2 : 0, priceLineVisible: false,
+      lastValueVisible: !mid, crosshairMarkerVisible: false, title: mid ? '' : b.p + '%' });
+    s.setData(ts.map((t, k) => ({ time: toTime(t), value: b.vals[k] })));
+  });
 }
 // K 線資料健檢：去掉壞值、依時間排序、同一時間只留最後一筆，最後一根對齊週期（Yahoo 最後一根常帶著秒數）
 function sanitizeBars(bars, step) {
@@ -331,6 +354,7 @@ function renderMain() {
       // 均線等疊加線不參與價格軸自動縮放：價格軸只看畫面上K棒的高低點，不會被遠處的長天期均線撐大
       def.calc(bars, IND.get('main', k)).lines.forEach((l) => { addLine(mainChart, mainSeries, l, bars).applyOptions({ autoscaleInfoProvider: () => null }); overlayInfo.push(l); });
     });
+    if (state.fan && FAN[state.period]) addFan(bars);
     // 價格提醒線
     const al = state.alerts[state.code];
     if (al?.above) priceLine(primary, { price: al.above, color: '#f5a524', lineStyle: 1, title: '提醒↑', axisLabelVisible: true });
@@ -401,7 +425,7 @@ allCharts.forEach((c) => c.subscribeCrosshairMove((p) => {
 
 let renderFails = 0;
 // 只更新資料（即時報價、每分鐘補K線用）：圖層結構一樣就沿用原本的 series，不重建、不動縮放；結構變了才整張重畫
-const renderSig = () => [state.code, state.period, state.overlays.join(), state.subs.join(), JSON.stringify(state.alerts[state.code] || {}), !!state.fillTimes, state.sessShown].join('|');
+const renderSig = () => [state.code, state.period, state.overlays.join(), state.subs.join(), JSON.stringify(state.alerts[state.code] || {}), !!state.fillTimes, state.sessShown, !!(state.fan && FAN[state.period])].join('|');
 let lastSig = null;
 function softRender() {
   if (!primary || lastSig !== renderSig() || !mainSeries.length) return rerender(true);
@@ -520,7 +544,7 @@ async function loadKline(keepRange = false) {
     updateAuto();
     if (!keepRange) {
       if (P.line) mainChart.timeScale().fitContent();
-      else { const n = bars.length; mainChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + 4 }); }
+      else { const n = bars.length; mainChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + rightPad() }); }
     }
     if (!bars.length) $('#legendMain').innerHTML = `<span class="lbl">${state.sessShown === 'night' ? (state.nightErr === 'nokey' ? '夜盤需要 Alpaca 免費金鑰：到「設定 → 夜盤資料」填入' : state.nightErr ? '夜盤資料載入失敗：' + esc(state.nightErr) : '夜盤時段目前還沒有成交') : state.sessShown ? SESS[state.sessShown] + '時段目前還沒有資料' : '此週期沒有資料'}</span>`;
     syncSessBtn();
@@ -706,7 +730,7 @@ $('#watchList').addEventListener('click', (e) => { const r = e.target.closest('.
   if (draw.tool !== 'cursor') return; e.preventDefault();
   openMenu(e.clientX, e.clientY, [
     { label: state.pctAxis ? '價格軸改回價格' : '價格軸改成百分比', act: togglePctAxis },
-    { label: '回到最新 K 棒', act: () => { const n = state.bars.length; mainChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + 4 }); allCharts.forEach((c) => c.priceScale('right').applyOptions({ autoScale: true })); } },
+    { label: '回到最新 K 棒', act: () => { const n = state.bars.length; mainChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + rightPad() }); allCharts.forEach((c) => c.priceScale('right').applyOptions({ autoScale: true })); } },
     { label: '重設圖表（重新載入）', act: () => resetChart() },
   ]);
 }));
@@ -1026,8 +1050,8 @@ const PAGES = {}; // pages.js 註冊：{ load(), render?(), tick?() }
 function setView(v) {
   state.view = v;
   $$('#nav [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
-  ['Chart', 'Market', 'Rank', 'Options', 'News', 'Calendar', 'Paper', 'Heatmap', 'Screener', 'Strategy', 'Multi', 'Ai'].forEach((n) => ($('#view' + n).hidden = n.toLowerCase() !== v));
-  $('#app').classList.toggle('full-view', ['calendar', 'heatmap', 'screener', 'strategy', 'multi', 'ai'].includes(v)); // 這些頁面全寬
+  ['Chart', 'Market', 'Macro', 'Rank', 'Options', 'News', 'Calendar', 'Paper', 'Holdings', 'Heatmap', 'Screener', 'Strategy', 'Multi', 'Ai'].forEach((n) => ($('#view' + n).hidden = n.toLowerCase() !== v));
+  $('#app').classList.toggle('full-view', ['calendar', 'heatmap', 'screener', 'strategy', 'multi', 'ai', 'macro', 'holdings'].includes(v)); // 這些頁面全寬
   setTimeout(() => draw.resize(), 60);
   if (v === 'chart') { draw.resize(); } else PAGES[v]?.load();
   if (v !== 'multi') PAGES.multi?.leave?.();
@@ -1431,4 +1455,19 @@ function applyPctAxis() {
 }
 function togglePctAxis() { state.pctAxis = !state.pctAxis; store.set('tw.pctAxis', state.pctAxis); applyPctAxis(); toast(state.pctAxis ? '價格軸：漲跌百分比' : '價格軸：價格'); }
 $('#pctBtn').addEventListener('click', togglePctAxis);
+function toggleFan() {
+  state.fan = !state.fan; store.set('tw.fan', state.fan); $('#fanBtn').classList.toggle('active', state.fan);
+  if (state.fan && !FAN[state.period]) { toast('波動範圍只在日K、週K、月K顯示'); return; }
+  rerender(true);
+  if (state.fan) {
+    // 圖表套用顯示範圍是非同步的，等重畫完再把右邊留出扇形的空間
+    setTimeout(() => {
+      const n = state.bars.length, r = mainChart.timeScale().getVisibleLogicalRange();
+      if (r && r.to < n + FAN[state.period].h) mainChart.timeScale().setVisibleLogicalRange({ from: r.from + (n + rightPad() - r.to), to: n + rightPad() });
+    }, 80);
+    toast('波動範圍：依過去波動度估算的 50%、90% 可能區間，不預測漲跌方向', 4200);
+  }
+}
+$('#fanBtn').addEventListener('click', toggleFan);
+$('#fanBtn').classList.toggle('active', state.fan);
 applyPctAxis();

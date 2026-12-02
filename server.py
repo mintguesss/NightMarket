@@ -71,8 +71,8 @@ def cached(key, ttl, fn):
     return val
 
 
-def fetch(url, timeout=12):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json,*/*"})
+def fetch(url, timeout=12, ua=None):
+    req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "application/json,*/*"})
     with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
         return r.read().decode("utf-8", errors="replace")
 
@@ -2066,6 +2066,164 @@ def market_regime(mkt):
     return {"mkt": mkt, "bench": code, "regime": 1 if up else 0, "label": label, "vs_ma200": c[-1] / ma - 1, "chg20": chg20}
 
 
+
+# ---------------- 總經儀表板 ----------------
+FRED_SERIES = [  # (代號, 名稱, 單位)；資料來自 FRED 公開 CSV，不用金鑰
+    ("DFEDTARU", "Fed 目標利率上限", "%"),
+    ("DFF", "Fed 有效利率", "%"),
+    ("DGS2", "美債 2 年殖利率", "%"),
+    ("DGS10", "美債 10 年殖利率", "%"),
+    ("T10Y2Y", "10 年減 2 年利差", "%"),
+    ("T10Y3M", "10 年減 3 個月利差", "%"),
+    ("BAMLH0A0HYM2", "高收益債利差", "%"),
+    ("CPIAUCSL", "CPI 年增率", "%"),
+    ("UNRATE", "失業率", "%"),
+]
+
+
+def fred(sid, years=3):
+    """FRED 單一序列。回傳 [(YYYY-MM-DD, 值)]，缺值（.）略過。"""
+    def load():
+        start = (datetime.now(TW) - timedelta(days=int(365 * years))).strftime("%Y-%m-%d")
+        # FRED 會把瀏覽器 User-Agent 的自動請求拖到逾時，用通用的命令列工具名稱才會直接回應
+        txt = fetch(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={start}", 20, ua="curl/8.4.0")
+        out = []
+        for line in txt.splitlines()[1:]:
+            d, _, v = line.partition(",")
+            x = _num(v.strip())
+            if x is not None and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d.strip()):
+                out.append((d.strip(), x))
+        if not out:
+            raise RuntimeError("FRED 沒有資料：" + sid)
+        return out
+    return cached("fred:" + sid, 6 * 3600, load)
+
+
+def _days_before(d, days):
+    return (datetime.strptime(d, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
+
+
+def _ago(rows, days):
+    """最後一筆往前約 days 天（當天或更早最近一筆）的值"""
+    if not rows:
+        return None
+    target, prev = _days_before(rows[-1][0], days), None
+    for d, v in rows:
+        if d > target:
+            break
+        prev = v
+    return prev
+
+
+def sentiment(hy):
+    """自算的美股市場情緒（0 = 極度恐慌，100 = 極度貪婪）。
+    四個指標各自跟過去一年比的百分位，再平均：
+    股市動能（SPY 距 125 日線）、波動率（VIX 對 50 日均值，越高越恐慌）、
+    避險需求（SPY 減 TLT 的 20 日報酬）、垃圾債需求（高收益債利差，越高越恐慌）。"""
+    day = lambda b: datetime.fromtimestamp(b["t"], timezone.utc).strftime("%Y-%m-%d")
+    spy, vix, tlt = _daily("US.SPY", 3), _daily("Y.^VIX", 3), _daily("US.TLT", 3)
+    V, T = {day(b): b["c"] for b in vix}, {day(b): b["c"] for b in tlt}
+    rows = [(day(b), b["c"]) for b in spy if day(b) in V and day(b) in T]
+    if len(rows) < 300:
+        return None
+    dates = [d for d, _ in rows]
+    sc, vc, tc = [c for _, c in rows], [V[d] for d in dates], [T[d] for d in dates]
+    hv, j, cur = [], 0, None
+    for d in dates:
+        while j < len(hy) and hy[j][0] <= d:
+            cur = hy[j][1]
+            j += 1
+        hv.append(cur)
+    n = len(dates)
+    comp = {k: [None] * n for k in ("mom", "vix", "safe", "junk")}
+    for i in range(n):
+        if i >= 124:
+            comp["mom"][i] = sc[i] / (sum(sc[i - 124:i + 1]) / 125) - 1
+        if i >= 49:
+            comp["vix"][i] = vc[i] / (sum(vc[i - 49:i + 1]) / 50) - 1
+        if i >= 20:
+            comp["safe"][i] = sc[i] / sc[i - 20] - tc[i] / tc[i - 20]
+        comp["junk"][i] = hv[i]
+    inv = {"vix", "junk"}
+
+    def score(k, i):
+        xs = comp[k]
+        if xs[i] is None:
+            return None
+        w = [x for x in xs[max(0, i - 251):i + 1] if x is not None]
+        if len(w) < 60:
+            return None
+        p = sum(1 for x in w if x < xs[i]) / (len(w) - 1) * 100
+        return round(100 - p if k in inv else p, 1)
+
+    hist = []
+    for i in range(max(0, n - 260), n):
+        s = [x for x in (score(k, i) for k in comp) if x is not None]
+        if len(s) >= 3:
+            hist.append((dates[i], round(sum(s) / len(s), 1)))
+    if not hist:
+        return None
+    parts = [{"key": k, "score": score(k, n - 1), "value": comp[k][n - 1]} for k in comp]
+    back = lambda k: hist[-1 - k][1] if len(hist) > k else None
+    return {"score": hist[-1][1], "date": hist[-1][0], "parts": parts, "w1": back(5), "m1": back(21), "y1": back(250),
+            "hist": [v for _, v in hist], "hist_dates": [hist[0][0], hist[-1][0]]}
+
+
+def macro_data():
+    def load():
+        ids = [s[0] for s in FRED_SERIES]
+        got = dict(zip(ids, POOL.map(lambda sid: _safe(fred, sid, []), ids)))
+        cpi = got.get("CPIAUCSL") or []
+        got["CPIAUCSL"] = [(cpi[i][0], round((cpi[i][1] / cpi[i - 12][1] - 1) * 100, 2)) for i in range(12, len(cpi))]
+        series = {}
+        for sid, name, unit in FRED_SERIES:
+            rows = got.get(sid) or []
+            if not rows:
+                continue
+            d0 = _days_before(rows[-1][0], 365)
+            yr = [v for d, v in rows if d >= d0]
+            step = max(1, len(yr) // 120)
+            spark = yr[::step]
+            if (len(yr) - 1) % step:
+                spark.append(yr[-1])
+            series[sid] = {"name": name, "unit": unit, "last": rows[-1][1], "date": rows[-1][0],
+                           "m1": _ago(rows, 30), "y1": _ago(rows, 365), "spark": spark}
+        if not series:
+            raise RuntimeError("FRED 暫時抓不到資料，稍後再試")
+        return {"series": series, "sentiment": _safe(sentiment, got.get("BAMLH0A0HYM2") or [], None),
+                "ts": int(time.time())}
+    return cached("macro", 1800, load)
+
+
+# ---------------- 真實持股記帳 ----------------
+# 個人資料：只存在這台電腦（不進 git），分享連結的連線一律看不到
+HOLD_FILE = os.path.join(DATA_DIR, "holdings.json")
+
+
+def holdings_get():
+    return _jload(HOLD_FILE, {"positions": [], "cash": {"TWD": 0, "USD": 0}, "cashTarget": None})
+
+
+def holdings_set(body):
+    pos = []
+    for p in (body.get("positions") or [])[:300]:
+        code = str(p.get("code") or "").strip()[:32]
+        sh = _num(p.get("shares"))
+        if not code or not sh or sh <= 0:
+            continue
+        t = _num(p.get("target"))
+        pos.append({"code": code, "shares": sh, "cost": max(0.0, _num(p.get("cost")) or 0.0),
+                    "target": None if t is None else max(0.0, min(100.0, t)), "note": str(p.get("note") or "")[:60]})
+    cash = {}
+    for k, v in (body.get("cash") or {}).items():
+        k, x = str(k).upper(), _num(v)
+        if re.fullmatch(r"[A-Z]{3}", k) and x is not None:
+            cash[k] = x
+    ct = _num(body.get("cashTarget"))
+    obj = {"positions": pos, "cash": cash, "cashTarget": None if ct is None else max(0.0, min(100.0, ct))}
+    _jsave(HOLD_FILE, obj)
+    return obj
+
 def check_strategies(force=False):
     """檢查所有啟用中的策略；force=True 時不管是否開盤（手動「立即檢查」）。"""
     out = []
@@ -3064,6 +3222,13 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json(ai_picks_api(q.get("mkt", "tw"), q.get("refresh") == "1"))
             elif u.path == "/api/ai/research":
                 self.send_json({**ai_research(), "status": _research, "meta": ai_meta()})
+            elif u.path == "/api/macro":
+                self.send_json(macro_data())
+            elif u.path == "/api/holdings":
+                if self.is_share:
+                    self.send_json({"error": "分享連結看不到真實持股", "share": True}, 403)
+                else:
+                    self.send_json(holdings_get())
             elif u.path == "/api/share":
                 self.send_json({"enabled": False, "guest": True} if self.is_share else share_info())
             else:
@@ -3112,6 +3277,11 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json(ai_research_run(body.get("mkt", "all")))
             elif u.path == "/api/ai/run":
                 self.send_json(ai_run(body.get("mkt", "tw"), force=True))
+            elif u.path == "/api/holdings":
+                if self.is_share:
+                    self.send_json({"error": "分享連結看不到真實持股", "share": True}, 403)
+                else:
+                    self.send_json(holdings_set(body))
             elif u.path == "/api/share/reset" and not self.is_share:
                 share_token(reset=True)
                 self.send_json({"ok": True, **share_info()})

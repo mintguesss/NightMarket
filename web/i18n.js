@@ -228,6 +228,45 @@ I18N_RULES.push(
   [/^停損 (\d+(?:\.\d+)?) 倍 ATR$/, 'stop $1× ATR'],
   [/^閒置資金停在 (\S+)：(\S+) 股，成本 (\S+)；有新訊號時會先賣掉再買股票。$/, 'Idle cash parked in $1: $2 shares at $3; sold first when a new signal appears.'],
 );
+Object.assign(I18N_EN, {
+  // 總經
+  '總經': 'Macro', '資產': 'Portfolio', '利率、利差、通膨與市場情緒（以美國資料為主）': 'Rates, spreads, inflation and market sentiment (mostly US data)',
+  '市場情緒': 'Market sentiment', '自己算的，不是 CNN 恐懼貪婪指數': 'Our own calculation, not the CNN Fear & Greed Index', '美股市場情緒（0–100）': 'US market sentiment (0–100)',
+  '極度恐慌': 'Extreme fear', '恐慌': 'Fear', '中性': 'Neutral', '貪婪': 'Greed', '極度貪婪': 'Extreme greed', '組成（各自跟過去一年比的百分位）': 'Components (percentile vs. the past year)',
+  '近一年': 'Past year', '股市動能': 'Momentum', '波動率': 'Volatility', '避險需求': 'Safe-haven demand', '垃圾債需求': 'Junk bond demand',
+  '利率': 'Rates', '利差': 'Spreads', '通膨・就業': 'Inflation & jobs', '匯率・避險': 'FX & safe havens', 'Fed 目標利率': 'Fed target rate', 'Fed 有效利率': 'Fed funds (effective)',
+  '美債 2 年殖利率': '2Y Treasury yield', '美債 10 年殖利率': '10Y Treasury yield', '10 年減 2 年利差': '10Y minus 2Y', '10 年減 3 個月利差': '10Y minus 3M', '高收益債利差': 'High-yield spread',
+  'CPI 年增率': 'CPI YoY', '失業率': 'Unemployment rate', '美元指數': 'Dollar index', '黃金': 'Gold', '載入總經資料…': 'Loading macro data…',
+  '負值代表殖利率倒掛；高收益債利差變大代表市場更怕違約': 'Negative means an inverted curve; a wider high-yield spread means more fear of defaults',
+  '市場情緒暫時算不出來（行情資料不足）': 'Sentiment is unavailable right now (not enough market data)',
+  // 持股記帳
+  '持股記帳': 'Portfolio tracker', '現金': 'Cash', '記錄真實持股，多幣別換算成台幣總資產，並試算再平衡。只存在這台電腦，分享連結看不到。': 'Track your real holdings, converted to total assets in TWD, with a rebalancing calculator. Stored on this computer only; share links cannot see it.',
+  '新增持股': 'Add holding', '編輯持股': 'Edit holding', '總資產（台幣）': 'Total assets (TWD)', '今日損益（台幣）': "Today's P&L (TWD)", '未實現損益（台幣）': 'Unrealized P&L (TWD)',
+  '只算有填成本的持股': 'Only positions with a cost', '美元/台幣，其他幣別也換算成台幣': 'USD/TWD; other currencies are converted to TWD too', '股票': 'Stocks',
+  '點一列可以編輯；點名稱開走勢圖': 'Click a row to edit; click the name to open its chart', '成本': 'Cost', '市值（原幣）': 'Value (local)', '市值（台幣）': 'Value (TWD)',
+  '占比': 'Weight', '目標': 'Target', '再平衡': 'Rebalance', '點一列可以修改金額': 'Click a row to change the amount', '幣別': 'Currency', '金額': 'Amount', '台幣': 'TWD',
+  '現金合計': 'Total cash', '（剩餘）': ' (remainder)', '不到 1 股': 'Under 1 share', '平均成本（每股，原幣）': 'Average cost (per share, local currency)',
+  '目標占比 %（再平衡用，可不填）': 'Target weight % (for rebalancing, optional)', '備註': 'Note', '新增其他幣別（例如 JPY）': 'Add another currency (e.g. JPY)',
+  '現金目標占比 %（不填＝100% 減掉股票目標）': 'Cash target % (blank = 100% minus stock targets)', '三個英文字母': 'Three letters', '不填就不算損益': 'Leave blank to skip P&L',
+  '台股 1 張請填 1000': 'One Taiwan lot = 1000', '台股 2330、美股 AAPL、日股 7203.T、港股 0700.HK': 'Taiwan 2330, US AAPL, Japan 7203.T, Hong Kong 0700.HK',
+  '還沒有持股。按右上角「新增持股」，輸入代號、股數和平均成本。': 'No holdings yet. Click "Add holding" at the top right and enter the symbol, shares and average cost.',
+  '這是分享連結：真實持股只有在主人自己的電腦上看得到。': "This is a share link: real holdings are only visible on the owner's own computer.",
+  '在持股裡填「目標占比」，這裡會算出要買賣幾股才能回到目標配置。': 'Fill in a target weight on your holdings and this calculates how many shares to buy or sell to get back to target.',
+  '請輸入代號': 'Enter a symbol', '股數要大於 0': 'Shares must be above 0', '分享連結不能編輯持股': 'Share links cannot edit holdings', '持股資料還沒載入': 'Holdings not loaded yet',
+  // 波動範圍
+  '波動範圍': 'Range', '波動範圍只在日K、週K、月K顯示': 'The range only shows on daily, weekly and monthly charts',
+  '波動範圍：依過去波動度估算的 50%、90% 可能區間，不預測漲跌方向': 'Range: 50% and 90% bands estimated from past volatility. It does not predict direction',
+  '波動範圍：依過去一年的波動度，畫出未來約一個月（日K 20 個交易日）50% 與 90% 的可能價格區間。只看波動大小，不預測漲跌方向': 'Volatility range: 50% and 90% price bands for about the next month (20 trading days on the daily chart), from the past year of volatility. It measures size, not direction',
+});
+I18N_RULES.push(
+  [/^一週前 (\S+)　一個月前 (\S+)　一年前 (\S+)$/, '1W ago $1 · 1M ago $2 · 1Y ago $3'],
+  [/^1 個月 (\S+)　1 年 (\S+)$/, '1M $1 · 1Y $2'],
+  [/^SPY 距 125 日線 (\S+)$/, 'SPY vs. 125-day MA $1'], [/^VIX 比 50 日均值 (\S+)$/, 'VIX vs. 50-day avg $1'],
+  [/^股票減公債 20 日報酬 (\S+)$/, 'Stocks minus bonds, 20-day $1'], [/^高收益債利差 (\S+%)$/, 'High-yield spread $1'],
+  [/^股票 (\S+)　現金 (\S+)$/, 'Stocks $1 · Cash $2'], [/^持股 (\d+) 檔$/, '$1 positions'], [/^買 (\S+) 股$/, 'Buy $1'], [/^賣 (\S+) 股$/, 'Sell $1'],
+  [/^(增加|減少) NT\$(\S+)$/, (m, a, b) => (a === '增加' ? 'Add' : 'Cut') + ' NT$' + b], [/^(加|減) NT\$(\S+)$/, (m, a, b) => (a === '加' ? 'Add' : 'Cut') + ' NT$' + b],
+  [/^找不到 (\S+) 的報價，請確認代號$/, 'No quote for $1. Check the symbol'], [/^有 (\d+) 檔還沒抓到報價或匯率，暫時不算進總資產。$/, '$1 position(s) have no quote or FX rate yet and are left out of the total.'],
+);
 const I18N_SKIP = '.wname b, .nm b, .side-name, .news-item, .hm-c b, .mt-name, #topQuote b, .ann summary .t, .ev .tt, .sitem .n, .uchip, .st-ev b, .kv td, .summary, .hm-tip b, .wnote, .side-note, .st-item b, .tbl td.l .nm';
 const I18N_KEYS = Object.keys(I18N_EN).filter((k) => k.length >= 2).sort((a, b) => b.length - a.length);
 const CJK = /[\u4e00-\u9fff]/;

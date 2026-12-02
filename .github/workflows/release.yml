@@ -25,7 +25,9 @@ jobs:
           python tools/gen_icons.py
           python -m PyInstaller --noconfirm --clean --onefile --windowed `
             --name NightMarket --icon web/icons/app.ico `
-            --add-data "web;web" --hidden-import server --hidden-import strategy `
+            --add-data "web;web" `
+            --add-data "tools/pick_research.py;tools" --add-data "tools/meta_research.py;tools" `
+            --hidden-import server --hidden-import strategy --hidden-import picker `
             launcher.pyw
       - uses: actions/upload-artifact@v4
         with:
