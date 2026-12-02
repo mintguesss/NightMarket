@@ -25,7 +25,7 @@ EXITS = [(sl, h) for sl, h in itertools.product((0, 8, "a2"), (5, 20, 60))]  # (
 def load(mkt):
     data, bench = R.load_data(mkt, R.universe(mkt))
     feats = {c: PK.features(b) for c, b in data.items()}
-    PK.add_rs(data, feats)
+    PK.add_rs(data, feats, bench)
     return data, feats
 
 

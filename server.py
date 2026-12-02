@@ -2502,6 +2502,9 @@ def ai_compute(mkt):
         last_t = max((b[-1]["t"] for b in data.values()), default=0)
         feats = {c: f for c, f in feats.items() if f and data[c][-1]["t"] >= last_t - 5 * 86400}  # 停牌太久的不選
         PK.rank_rs(feats)  # 短線規則用的相對強度排名（0～100）
+        mr5 = PK.bench_r5_map(bench).get(bench[-1]["t"] // 86400) if bench else None
+        for f in feats.values():
+            f["mr5"] = mr5  # 大盤近 5 日報酬（「大盤回檔買強勢股」用）
         bc = [b["c"] for b in bench]
         ma200 = sum(bc[-200:]) / 200 if len(bc) >= 200 else None
         ms = PK.market_state(bench) if bench else []
@@ -2540,7 +2543,7 @@ def ai_picks_api(mkt, refresh=False):
 
 
 SWING_EXIT_TEXT = {"rsi2": "收盤站回 5 日線", "pullback": "RSI 回到 55 以上", "breakout": "跌破 10 日線", "rs_break": "跌破 50 日線",
-                   "tight_break": "跌破 50 日線", "trend_pull": "跌破 50 日線", "rs_rsi2": "收盤高過前一天高點",
+                   "tight_break": "跌破 50 日線", "trend_pull": "跌破 50 日線", "rs_rsi2": "收盤高過前一天高點", "rs_rsi2_mkt": "收盤高過前一天高點",
                    "dip_buy": "收盤高過前一天高點"}
 
 

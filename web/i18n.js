@@ -219,7 +219,7 @@ Object.assign(I18N_EN, {
 Object.assign(I18N_EN, {
   // 短線規則
   '強勢股急跌': 'Dip in a strong stock', '20 日新高突破': '20-day breakout', '突破＋拉回': 'Breakout + pullback', '強勢股突破抱波段': 'Leader breakout, ride the trend',
-  '盤整收斂後突破': 'Tight-range breakout', '強勢股回測月線': 'Leader pullback to 20MA', '強勢股超賣反彈': 'Leader 2-day RSI dip', '多頭急跌買進': 'Buy a sharp dip in an uptrend',
+  '盤整收斂後突破': 'Tight-range breakout', '強勢股回測月線': 'Leader pullback to 20MA', '強勢股超賣反彈': 'Leader 2-day RSI dip', '大盤回檔買強勢股': 'Leader dip during a market pullback', '回檔買強': 'Pullback leader', '多頭急跌買進': 'Buy a sharp dip in an uptrend',
   '強勢突破': 'Leader breakout', '收斂突破': 'Tight breakout', '回測月線': '20MA pullback', '強勢超賣': 'Leader dip', '突破': 'Breakout', '拉回': 'Pullback', '急跌': 'Dip',
   '相對強度': 'RS rank', '跌破 50 日線': 'Close below the 50-day MA', '收盤高過前一天高點': 'Close above the prior day high', '跌破 10 日線': 'Close below the 10-day MA',
   '閒置停 ETF': 'idle cash in ETF', '不設停損': 'no stop loss',

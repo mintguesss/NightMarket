@@ -497,7 +497,7 @@ const idText = (id) => {
 };
 // 短線倉
 const SW_NAME = { rsi2: '強勢股急跌', pullback: '多頭拉回', breakout: '20 日新高突破', combo: '突破＋拉回', rs_break: '強勢股突破抱波段',
-  tight_break: '盤整收斂後突破', trend_pull: '強勢股回測月線', rs_rsi2: '強勢股超賣反彈', dip_buy: '多頭急跌買進' };
+  tight_break: '盤整收斂後突破', trend_pull: '強勢股回測月線', rs_rsi2: '強勢股超賣反彈', rs_rsi2_mkt: '大盤回檔買強勢股', dip_buy: '多頭急跌買進' };
 const PARK_ETF = () => (state.mkt === 'tw' ? '0050' : 'SPY');
 // 停損距離：數字是 %，"a2" 是 2 倍 ATR
 const stopT = (v) => (typeof v === 'string' && v[0] === 'a' ? `${v.slice(1)} 倍 ATR` : `${v}%`);
@@ -509,7 +509,7 @@ const swIdText = (id) => {
   return `${SW_NAME[e] || e}・${t.replace('top', '')} 檔・${swExitT(c) || '不設停損'}・最多 ${h.slice(1)} 天${pk ? '・閒置停 ETF' : ''}・${REG_S[g] || g}`;
 };
 const swIdOf = (c) => [c.entry, 'top' + c.top, 'sl' + c.sl, 'tp' + (c.tp || 0), 'tr' + (c.trail || 0), 'h' + c.hold, 'pk' + (c.park ? 1 : 0), regOf(c.regime)].join('|');
-const KIND_T = { breakout: '突破', pullback: '拉回', rsi2: '急跌', rs_break: '強勢突破', tight_break: '收斂突破', trend_pull: '回測月線', rs_rsi2: '強勢超賣', dip_buy: '急跌' };
+const KIND_T = { breakout: '突破', pullback: '拉回', rsi2: '急跌', rs_break: '強勢突破', tight_break: '收斂突破', trend_pull: '回測月線', rs_rsi2: '強勢超賣', rs_rsi2_mkt: '回檔買強', dip_buy: '急跌' };
 aiState.book = store.get('tw.aiBook', 'long');
 
 // 共用：壓力測試結果、樣本外結論、各策略比較表

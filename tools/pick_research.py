@@ -28,7 +28,7 @@ GRID = {"strat": list(PK.STRATS), "top": [5, 10], "keep": [2, 4], "stop": [0, 10
 #   美股：強勢股／多頭中的急跌反彈（突破類在美股大型股扣完成本沒有優勢）
 # 規則以外的參數兩個市場一樣。停利、移動停利在事件研究裡都讓結果變差（砍掉大賺的那幾筆），不放進網格。
 # sl："a2"＝2 倍 ATR；park＝閒置資金停在大盤 ETF（0050／SPY）
-SWING_ENTRIES = {"tw": ["breakout", "rs_break", "tight_break", "trend_pull"], "us": ["rs_rsi2", "dip_buy"]}
+SWING_ENTRIES = {"tw": ["breakout", "rs_break", "tight_break", "trend_pull"], "us": ["rs_rsi2", "rs_rsi2_mkt", "dip_buy"]}
 SWING_GRID = {"top": [5, 10], "sl": [0, 8, "a2"], "hold": [5, 20, 60], "park": [0, 1], "regime": ["none", "ftd"]}
 LEN = {"1m": 21, "3m": 63, "6m": 126, "12m": 252, "3y": 756}
 WINDOWS = [(k, v, 0.2) for k, v in LEN.items()]  # 顯示用的時間窗
@@ -246,7 +246,7 @@ def run(mkt):
     print(f"[{mkt}] 股票池 {len(codes)} 檔，抓資料中…")
     data, bench = load_data(mkt, codes)
     feats = {c: PK.features(b) for c, b in data.items()}
-    PK.add_rs(data, feats)  # 短線規則用的相對強度排名（每天全股票池排一次）
+    PK.add_rs(data, feats, bench)  # 短線規則用的相對強度排名（每天全股票池排一次）與大盤近 5 日報酬
     print(f"[{mkt}] 有資料 {len(data)} 檔，開始回測 {len(list(configs()))} 組設定 × {len(WINDOWS)} 個時間窗")
     res, base = evaluate(mkt, data, feats, bench, len(bench) - 1)
     meth = method(mkt)
@@ -302,7 +302,7 @@ def swing_only(mkt):
     t0 = time.time()
     data, bench = load_data(mkt, universe(mkt))
     feats = {c: PK.features(b) for c, b in data.items()}
-    PK.add_rs(data, feats)
+    PK.add_rs(data, feats, bench)
     end = len(bench) - 1
     base = {}
     for name, n, _ in WINDOWS:

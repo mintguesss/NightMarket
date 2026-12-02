@@ -118,13 +118,22 @@ def rank_rs(feats_today):
         f["rs"] = 100 * k / max(1, len(fs) - 1)
 
 
-def add_rs(data, feats):
-    """回測用：每個交易日各算一次全股票池的相對強度排名。"""
+def bench_r5_map(bench):
+    """大盤（基準 ETF）每天的近 5 日報酬：{日: 報酬}，短線規則判斷「大盤是不是在回檔」用。"""
+    c = [b["c"] for b in bench or []]
+    return {b["t"] // 86400: c[i] / c[i - 5] - 1 for i, b in enumerate(bench or []) if i >= 5 and c[i - 5]}
+
+
+def add_rs(data, feats, bench=None):
+    """回測用：每個交易日各算一次全股票池的相對強度排名；有給大盤時順便標上當天大盤近 5 日報酬（mr5）。"""
+    mr = bench_r5_map(bench) if bench else {}
     by_day = {}
     for c, bars in data.items():
         for i, b in enumerate(bars):
             f = feats[c][i]
             if f:
+                if mr:
+                    f["mr5"] = mr.get(b["t"] // 86400)
                 by_day.setdefault(b["t"] // 86400, {})[c] = f
     for d in by_day.values():
         rank_rs(d)
@@ -386,6 +395,9 @@ SWING = {
     "rs_rsi2": {"name": "強勢股超賣反彈", "desc": "相對強度前 30%、在 200 日線上、2 日 RSI 跌到 10 以下；收盤高過前一天高點就賣（Connors 短線均值回歸，只做強勢股）",
                 "entry": lambda f: f.get("rs", 0) >= 70 and f["c"] > f["ma200"] and f["rsi2"] is not None and f["rsi2"] < 10,
                 "score": lambda f: f.get("rs", 0), "exit": lambda f: f["c"] > f["ph"]},
+    "rs_rsi2_mkt": {"name": "大盤回檔買強勢股", "desc": "大盤（SPY）近 5 天是跌的，而且相對強度前 30%、在 200 日線上、2 日 RSI 跌到 10 以下；收盤高過前一天高點就賣（大家一起跌時，強勢股的超賣多半是被錯殺，比個股自己出事的急跌容易反彈）",
+                    "entry": lambda f: f.get("rs", 0) >= 70 and f["c"] > f["ma200"] and f["rsi2"] is not None and f["rsi2"] < 10 and (f.get("mr5") is not None and f["mr5"] < 0),
+                    "score": lambda f: f.get("rs", 0), "exit": lambda f: f["c"] > f["ph"]},
     "dip_buy": {"name": "多頭急跌買進", "desc": "股價在 200 日線上、5 天跌超過 8%（多頭中的恐慌賣壓）；收盤高過前一天高點就賣（同時有多檔時先買跌最多的）",
                 "entry": lambda f: f["c"] > f["ma200"] and f["r5"] < -0.08,
                 "score": lambda f: -f["r5"], "exit": lambda f: f["c"] > f["ph"]},
