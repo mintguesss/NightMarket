@@ -33,8 +33,6 @@ const IND = (() => {
       } },
     ENV: { name: '包絡線', params: [{ k: 'n', label: '週期', v: 20 }, { k: 'pct', label: '寬度%', v: 5 }],
       calc(b, p) { const m = sma(b.map((x) => x.c), +p.n); return { lines: [{ name: 'ENV', color: '#f5a524', vals: m }, { name: '+', color: '#26c6da', vals: m.map((v) => (v == null ? null : v * (1 + p.pct / 100))) }, { name: '-', color: '#26c6da', vals: m.map((v) => (v == null ? null : v * (1 - p.pct / 100))) }] }; } },
-    DC: { name: '唐奇安', params: [{ k: 'n', label: '週期', v: 20 }],
-      calc(b, p) { const n = +p.n, u = b.map((_, i) => (i >= n - 1 ? hh(b, i, n) : null)), d = b.map((_, i) => (i >= n - 1 ? ll(b, i, n) : null)); return { lines: [{ name: 'UP', color: '#d65bd6', vals: u }, { name: 'MID', color: '#f5a524', vals: u.map((v, i) => (v == null ? null : (v + d[i]) / 2)) }, { name: 'DN', color: '#3d8bfd', vals: d }] }; } },
   };
 
   // 副圖指標

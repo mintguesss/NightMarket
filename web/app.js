@@ -79,7 +79,7 @@ const state = {
   view: 'chart',
   code: store.get('tw.code.' + MKT0, DEFAULT_CODE[MKT0]),
   period: store.get('tw.period', 'tick'),
-  overlays: store.get('tw.overlays', ['MA']),
+  overlays: store.get('tw.overlays', ['MA']).filter((k) => IND.MAIN[k]),
   subs: store.get('tw.subs', ['VOL', 'MACD']),
   sideTab: 'book',
   list: [], listMap: {}, names: store.get('tw.names', {}),

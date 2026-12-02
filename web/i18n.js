@@ -25,7 +25,7 @@ const I18N_EN = {
   // 圖表
   '分時': '1D', '5日': '5D', '日K': 'Daily', '週K': 'Weekly', '月K': 'Monthly', '季K': 'Quarterly', '年K': 'Yearly', '1分': '1m', '2分': '2m', '3分': '3m', '5分': '5m',
   '10分': '10m', '15分': '15m', '30分': '30m', '60分': '60m', '90分': '90m', '2小時': '2h', '4小時': '4h', '更多 ▾': 'More ▾', '分鐘': 'Minutes', '小時': 'Hours', '長週期': 'Long',
-  '盤前盤後': 'Ext. hours', '副圖': 'Panes', '最多 2 個副圖，點兩下關閉': 'Up to 2 panes', '無': 'None', '包絡線': 'Envelope', '唐奇安': 'Donchian',
+  '盤前盤後': 'Ext. hours', '副圖': 'Panes', '最多 2 個副圖，點兩下關閉': 'Up to 2 panes', '無': 'None', '包絡線': 'Envelope',
   '價': 'Price', '開': 'O', '高': 'H', '低': 'L', '收': 'C', '均價': 'VWAP', '昨收': 'Prev', '量(張)': 'Vol (lots)', '量': 'Vol',
   '游標': 'Cursor', '趨勢線': 'Trend line', '射線': 'Ray', '延長線': 'Extended line', '水平線': 'Horizontal line', '水平射線': 'Horizontal ray', '垂直線': 'Vertical line',
   '平行通道': 'Parallel channel', '矩形': 'Rectangle', '黃金分割': 'Fibonacci', '測量': 'Measure', '文字': 'Text', '線條顏色': 'Line color',
