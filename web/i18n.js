@@ -310,7 +310,7 @@ if (LANG === 'en') {
 function setLang(l) { try { localStorage.setItem('tw.lang', JSON.stringify(l)); } catch {} location.reload(); }
 // 公開體驗版、微台
 Object.assign(I18N_EN, {
-  '微台指近月': 'Micro TAIEX front month', '完整版': 'Full app', '下載免費完整版': 'Get the free full app', '前往下載': 'Download',
+  '微台指近月': 'Micro TAIEX Futures (front month)', '完整版': 'Full app', '下載免費完整版': 'Get the free full app', '前往下載': 'Download',
   '公開體驗版不能用這個功能，請下載免費完整版': 'Not available in the public demo — get the free full app',
   '歡迎！這是免費的公開體驗版，不用註冊。台股五檔、台指期／小台／微台都是即時的': 'Welcome! This is the free public demo, no sign-up. Taiwan order books and TAIEX futures are real-time.',
   '策略已存在這個瀏覽器（監控與推播要下載完整版）': 'Saved in this browser (monitoring and push alerts need the full app)',

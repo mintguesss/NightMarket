@@ -941,7 +941,9 @@ function renderBook() {
   if (state.code === 't00') { el.innerHTML = '<div class="empty">指數沒有五檔報價</div>'; return; }
   if (isFut(state.code)) {
     const q = state.quotes[state.code], b = q?.basis;
-    const basis = b == null ? '' : `<br>對加權指數 <b class="num ${cls(b)}">${b >= 0 ? '正' : '逆'}價差 ${fmtP(Math.abs(b), 0)}</b> 點<span class="small muted">（現貨 ${fmtP(q.spot, 2)}${q.session === 'NIGHT' ? '，夜盤時是當天收盤' : ''}）</span>`;
+    const basis = b == null ? '' : LANG === 'en'
+      ? `<br>Basis vs TAIEX <b class="num ${cls(b)}">${b >= 0 ? '+' : '−'}${fmtP(Math.abs(b), 0)}</b> pts<span class="small muted"> (index ${fmtP(q.spot, 2)}${q.session === 'NIGHT' ? ', last close during the night session' : ''})</span>`
+      : `<br>對加權指數 <b class="num ${cls(b)}">${b >= 0 ? '正' : '逆'}價差 ${fmtP(Math.abs(b), 0)}</b> 點<span class="small muted">（現貨 ${fmtP(q.spot, 2)}${q.session === 'NIGHT' ? '，夜盤時是當天收盤' : ''}）</span>`;
     el.innerHTML = `<div class="empty">${esc(q?.contract || '')}　買 ${fmtP(q?.bid, 0)}／賣 ${fmtP(q?.ask, 0)}${basis}<br><span class="small">完整期貨報價請到「期權」頁</span></div>`; return;
   }
   if (!isTW(state.code)) { el.innerHTML = '<div class="empty">免費資料源沒有美股五檔<br>（需付費 Level 2 行情）</div>'; return; }

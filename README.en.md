@@ -22,7 +22,7 @@
 2. Windows: double-click `start.bat`. macOS: double-click `start.command` (the first time, right-click → Open). Linux: `python3 launcher.pyw`
 3. Your browser opens automatically (if not, go to <http://localhost:8765>)
 
-![Chart](docs/screenshots/chart-en.png)
+![NightMarket demo](docs/demo-en.gif)
 
 ## Highlights
 

@@ -24,7 +24,7 @@
 
 > 這是個人使用的專案，**不提供真實下單**，也不是投資建議。
 
-![看盤](docs/screenshots/chart-zh.png)
+![NightMarket 操作示範](docs/demo-zh.gif)
 
 ## 招牌功能
 
