@@ -28,6 +28,7 @@
 
 - **Free real-time Taiwan quotes and 5-level order book** straight from TWSE MIS, about every 5 seconds, no broker account
 - **US pre-market and after-hours** quotes and charts from 04:00 to 20:00 ET, plus the overnight session with a free Alpaca key
+- **Real-time TAIEX, mini and micro futures (night session too)**: quotes straight from TAIFEX with the futures–index basis; strategy alerts keep running in the night session
 - **Strategy backtests with push alerts**: build rules from 38 conditions, test them on years of history, get a Telegram/Discord push when they trigger
 - **AI picks and AI paper accounts** that are backtested, stress-tested and validated out of sample, with the page saying plainly whether they beat the market
 - **Macro dashboard and portfolio tracker**: rates, spreads and market sentiment on one page; your real holdings in any currency, totalled in TWD, with a rebalancing calculator
@@ -41,7 +42,7 @@
 | **Charts** | 1D/5D intraday, 1m–4h, daily/weekly/monthly/quarterly/yearly · US overnight session (20:00–04:00 ET) with a free Alpaca key · price axis switchable to % change vs. previous close · live ticks only update the last bar · 5 overlays (MA, EMA, Bollinger, SAR, Envelope) · 16 indicator panes (Volume, MACD, KD, RSI, BIAS, W%R, CCI, DMI, OBV, ATR, ROC, MTM, PSY, TRIX, DMA, VR) with adjustable parameters · optional volatility range on daily/weekly/monthly charts: 50% and 90% bands for about the next month from past volatility (size, not direction; off by default) |
 | **Drawing tools** | Trend line, ray, extended line, horizontal/vertical lines, parallel channel, rectangle, Fibonacci, measure, text — draggable, magnet snap, saved per symbol |
 | **Strategies & backtesting** | Visual condition builder (crosses above/below, >, <, …) over 38 price, volume and indicator inputs (MA, RSI, MACD, KD, Bollinger %B/width, ADX/DMI, CCI, Williams %R, MFI, OBV, SAR, bias, gaps, streaks, distance from N-day high…) · 16 templates · stop loss, take profit, trailing stop, max holding days · equity curve vs. buy & hold, CAGR, max drawdown, Sharpe, win rate, profit factor, trade log · fees and taxes included, next-open fills (no look-ahead) |
-| **Alerts & push** | Strategies are checked every minute during market hours (even with the page closed) · push to **Telegram**, **Discord** or **ntfy** · optional auto-trading in the paper account · simple price alerts too |
+| **Alerts & push** | Strategies are checked every minute during market hours (even with the page closed) · push to **Telegram**, **Discord** or **ntfy** · optional auto-trading in the paper account · TAIEX, mini and micro futures are checked in both the day (08:45–13:45) and night (15:00–05:00) sessions (alerts only, no paper trading) · simple price alerts too |
 | **Screener** | Fundamental filters (price, change, volume, market cap, P/E, yield, P/B, sector) + technical conditions · turn results into a strategy in one click |
 | **Heatmap** | Top 250 Taiwan / top 300 US stocks by market cap, grouped by sector |
 | **AI picks** | Scores a universe (top 150 Taiwan / top 100 US by market cap) on daily-bar factors — momentum, trend alignment, distance from the 52-week high, volume, volatility · 11 candidate strategies (incl. a Minervini Stage 2 trend template) × stop loss, holdings, hold-until rank and 4 market filters (none, 200-day MA, breadth, O'Neil follow-through day) — 352 configurations — are portfolio-backtested, then stress-tested (higher costs, year-by-year, parameter neighbors, trade count) to keep the one least likely to break; how far back to look and how often to re-select are chosen per market by cross-testing 18 selection methods out of sample (currently Taiwan: last 12 months + 3 years, re-selected monthly; US: last 6+12 months, quarterly), with split-half checks for robustness, with the page stating plainly whether it beats the equal-weight universe and the index · shows the market state (correction / rally day N / follow-through confirmed) and breadth, and tracks how each day's picks actually did 5 and 20 trading days later · research re-runs monthly or quarterly |
@@ -94,6 +95,7 @@ Open <http://localhost:8765>. On Windows you can also double-click `start.bat` f
 | Raspberry Pi / NAS | `deploy/nightmarket.service` (systemd) + Tailscale |
 | Docker | `docker build -t nightmarket . && docker run -d -p 8765:8765 -e TWSTOCK_PASSWORD=<secret> -v nightmarket-data:/data nightmarket` |
 | **Share a link with a friend** | `python server.py --share-port 8767 --share-url https://<machine>.<tailnet>.ts.net:10000`, then `tailscale funnel --bg --https=10000 http://127.0.0.1:8767`. Settings → *Share with a friend* gives a link with a secret key; they just open it (no Tailscale needed). Same features as you, and the paper accounts, alerts and settings are shared. Reset the link to revoke it |
+| **Public demo site (for anyone)** | `python server.py --public-port 8768 --public-url https://<machine>.<tailnet>.ts.net`, then `tailscale funnel --bg 8768`. No key and no sign-up: visitors can chart, see AI picks and run backtests; paper trading, push alerts, strategy monitoring, the portfolio tracker and settings are blocked, and watchlists, drawings and strategies live in each visitor's browser. Rate limits: 300 requests per minute per IP, 6 backtests/screens per minute, at most 2 backtests at once. Showing exchange real-time data to the public may need a licence from the exchange; check before you do |
 | Windows .exe | Download `NightMarket.exe` from [Releases](../../releases) (built by GitHub Actions), or build it yourself: `py -m pip install pyinstaller` then `build_exe.bat` |
 
 Open it on a phone and use **Add to Home Screen** to get an app icon (PWA). Add `?lang=en` or `?lang=zh` to the URL to force a language, and `#view=heatmap` (or `strategy`, `screener`, `multi`, `calendar`…) to open a page directly.
@@ -137,7 +139,7 @@ The engine lives in [`strategy.py`](strategy.py) (standard library only) and can
 | Taiwan intraday bars | Yahoo Taiwan | real time |
 | Taiwan fallback quotes | Yahoo Finance | ~20 min delay (only if MIS is unreachable; the UI says so) |
 | TAIEX futures & options quotes | TAIFEX MIS | real time (day and night sessions) |
-| TAIEX / mini futures charts (front month) | Yahoo Taiwan | real time, night session included, auto roll; ~6 months daily, ~7 years weekly, ~12 years monthly |
+| TAIEX / mini / micro futures charts (front month) | Yahoo Taiwan | real time, night session included, auto roll; ~6 months daily, ~7 years weekly, ~12 years monthly |
 | US quotes, charts, extended hours | Yahoo Finance | < 1 s during market hours |
 | US options | Yahoo Finance | may be delayed |
 | Other markets (JP, KR, HK, EU…) | Yahoo Finance | mostly 15–20 min delay |

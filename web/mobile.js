@@ -56,7 +56,7 @@
   const bd = document.createElement('div'); bd.className = 'msheet-bd';
   document.body.append(bd, sheet);
   function renderSheet() {
-    const tiles = [['ai', 'AI 選股'], ['macro', '總經'], ['holdings', '資產'], ['heatmap', '熱力圖'], ['screener', '選股'], ['strategy', '策略回測'], ['options', '期權'], ['news', '資訊'], ['calendar', '日曆'], ['rank', '排行']]
+    const tiles = [['ai', 'AI 選股'], ['macro', '總經'], ...(PUB ? [] : [['holdings', '資產']]), ['heatmap', '熱力圖'], ['screener', '選股'], ['strategy', '策略回測'], ['options', '期權'], ['news', '資訊'], ['calendar', '日曆'], ['rank', '排行']]
       .map(([v, n]) => `<button class="mtile" data-sv="${v}"><span class="ico">${icon(`[data-view="${v}"]`)}</span>${n}</button>`).join('') +
       `<button class="mtile" data-sv="multi"><span class="ico">${SVG.multi}</span>多圖</button>` +
       `<button class="mtile" data-sa="index"><span class="ico">${SVG.index}</span>大盤走勢</button>`;
@@ -67,7 +67,8 @@
         <button class="mrow" data-sa="lang"><span class="ico">${SVG.globe}</span>語言<span class="seg2"><b class="${LANG === 'en' ? '' : 'on'}">中文</b><b class="${LANG === 'en' ? 'on' : ''}">EN</b></span></button>
         <button class="mrow" data-sa="alerts"><span class="ico">${SVG.alert}</span>價格提醒<span class="val">›</span></button>
         <button class="mrow" data-sa="fs"><span class="ico">${SVG.fs}</span>全螢幕<span class="val">›</span></button>
-        <button class="mrow" data-sa="settings"><span class="ico">${SVG.gear}</span>其他設定<span class="val">›</span></button></div>`;
+        <button class="mrow" data-sa="settings"><span class="ico">${SVG.gear}</span>其他設定<span class="val">›</span></button>
+        ${PUB ? `<button class="mrow" data-sa="download"><span class="ico">${SVG.gear}</span>下載免費完整版<span class="val">›</span></button>` : ''}</div>`;
   }
   function openSheet() { renderSheet(); document.body.classList.add('sheet-open'); document.querySelector('#nav [data-act="more"]')?.classList.add('open'); }
   function closeSheet() { document.body.classList.remove('sheet-open'); document.querySelector('#nav [data-act="more"]')?.classList.remove('open'); }
@@ -83,6 +84,7 @@
     if (a === 'alerts') alertsPanel();
     if (a === 'fs') toggleFullscreen(document.documentElement);
     if (a === 'settings') settingsPanel();
+    if (a === 'download') downloadPanel();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 

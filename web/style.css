@@ -889,3 +889,12 @@ html[data-theme="light"] .wreg { color: #3b55d9; background: rgba(59,85,217,.1);
 #holdBody .tbl td small { font-size: 11px; }
 
 #macroBody [data-fred] .s { padding-right: 86px; }
+
+/* 公開體驗版：個人功能藏起來，多一顆「完整版」 */
+.pub-only { display: none !important; }
+body.pub .pub-only { display: flex !important; }
+body.pub .pub-hide { display: none !important; }
+.dl-btn { color: var(--accent, #f5a524) !important; }
+.dl-list { margin: 6px 0 10px 18px; line-height: 1.9; }
+.pub-note { border: 1px dashed var(--line, #333); border-radius: 8px; padding: 10px 12px; margin: 8px 0; font-size: 13px; }
+.pub-note a { color: var(--accent, #f5a524); }

@@ -70,7 +70,7 @@ function newStrategy(tpl = {}) {
 PAGES.strategy = {
   async load() {
     await loadOperands();
-    stState.list = await api('/api/strategies').catch(() => []);
+    stState.list = PUB ? store.get('pub.strategies', []) : await api('/api/strategies').catch(() => []);
     $('#stTemplates').innerHTML = STRAT_TEMPLATES.filter((t) => !t.mkt || t.mkt === state.mkt).map((t) => `<button class="preset" data-tpl="${STRAT_TEMPLATES.indexOf(t)}" title="${esc(t.desc + (t.research ? '\n\n' + t.research : ''))}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small>${t.research ? `<small class="tpl-research">📊 ${esc(t.research)}</small>` : ''}</button>`).join('');
     this.regime();
     this.renderList(); this.events();
@@ -94,9 +94,10 @@ PAGES.strategy = {
     const mine = stState.list.filter((x) => x.mkt === state.mkt);
     $('#stList').innerHTML = mine.length ? mine.map((x) => `<div class="st-item ${stState.cur?.id === x.id ? 'active' : ''}" data-id="${x.id}">
       <div class="st-item-h"><b>${esc(x.name)}</b><span class="flex1"></span>${x.enabled ? '<span class="tag buy">監控中</span>' : '<span class="tag">暫停</span>'}</div>
-      <div class="muted small">${(x.universe || []).length} 檔　${x.alert ? '🔔 提醒' : ''} ${x.auto_trade ? '🤖 自動模擬下單' : ''}</div></div>`).join('') : `<div class="empty" style="padding:12px">還沒有${state.mkt === 'tw' ? '台股' : '美股'}策略</div>`;
+      <div class="muted small">${(x.universe || []).length} 檔　${PUB ? '存在這個瀏覽器' : `${x.alert ? '🔔 提醒' : ''} ${x.auto_trade ? '🤖 自動模擬下單' : ''}`}</div></div>`).join('') : `<div class="empty" style="padding:12px">還沒有${state.mkt === 'tw' ? '台股' : '美股'}策略</div>`;
   },
   async events() {
+    if (PUB) { $('#stEvents').innerHTML = `<div class="pub-note">公開體驗版不會監控策略。想在訊號出現時收到 Telegram／Discord 推播（台指期、小台、微台夜盤也會推），請<a href="#" data-act-dl>下載免費完整版</a>。</div>`; return; }
     const ev = await api('/api/strategy/events').catch(() => []);
     $('#stEvents').innerHTML = ev.filter((e) => (state.mkt === 'tw') === isTW(e.code)).slice(0, 30).map((e) => `<div class="st-ev" data-code="${esc(e.code)}"><span class="tag ${e.kind === 'entry' ? 'buy' : 'sell'}">${e.kind === 'entry' ? '進場' : '出場'}</span> <b>${esc(e.name)}</b> <span class="num">${fmtP(e.price)}</span><div class="muted small">${esc(e.strategy)}　${new Date(e.t * 1000).toLocaleString('zh-TW', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}${e.trade ? '　' + esc(e.trade) : ''}</div>${evStat(e)}</div>`).join('') || '<div class="muted small">還沒有訊號。啟用策略後，盤中每分鐘檢查一次。</div>';
   },
@@ -106,10 +107,10 @@ PAGES.strategy = {
     const ccy = st.mkt === 'tw' ? '台幣' : '美元';
     el.innerHTML = `<div class="st-form">
       <div class="st-row"><input class="tin st-name" id="stName" value="${esc(st.name)}" placeholder="策略名稱"><span class="tag ${st.mkt === 'tw' ? 'tw' : 'us'}">${st.mkt === 'tw' ? '台股' : '美股'}</span><span class="flex1"></span>
-        <button class="btn sec" id="stCheck" title="不管是否開盤，立刻用最新資料檢查一次">立即檢查</button><button class="btn sec" id="stDel">刪除</button><button class="btn" id="stSave">儲存</button></div>
+        <button class="btn sec pub-hide" id="stCheck" title="不管是否開盤，立刻用最新資料檢查一次">立即檢查</button><button class="btn sec" id="stDel">刪除</button><button class="btn" id="stSave">儲存</button></div>
       <div class="st-card"><div class="st-card-h">股票池 <span class="muted small">最多 20 檔回測、30 檔監控</span></div>
         <div class="uni" id="stUni">${(st.universe || []).map((c) => `<span class="uchip">${esc(showCode(c))} ${esc(nameOf(c))}<button data-rm="${esc(c)}">✕</button></span>`).join('')}</div>
-        <div class="st-row"><input class="tin" id="stAdd" placeholder="${st.mkt === 'tw' ? '輸入代號，例如 2330' : '輸入代號，例如 AAPL'}" style="width:180px"><button class="btn-ghost" id="stAddBtn">加入</button><button class="btn-ghost" id="stUseWatch">使用自選股</button><button class="btn-ghost" id="stClearUni">清空</button></div></div>
+        <div class="st-row"><input class="tin" id="stAdd" placeholder="${st.mkt === 'tw' ? '代號，例如 2330、微台' : '輸入代號，例如 AAPL'}" style="width:180px"><button class="btn-ghost" id="stAddBtn">加入</button><button class="btn-ghost" id="stUseWatch">使用自選股</button><button class="btn-ghost" id="stClearUni">清空</button></div></div>
       <div class="st-grid2">
         <div class="st-card"><div class="st-card-h"><span class="tag buy">進場條件</span> 收盤時判斷，隔天開盤買進</div><div id="stEntry"></div></div>
         <div class="st-card"><div class="st-card-h"><span class="tag sell">出場條件</span> 任一觸發就賣出（可留空，只用停損停利）</div><div id="stExit"></div></div>
@@ -125,7 +126,8 @@ PAGES.strategy = {
         <label title="停損出場後，這麼多天內不再買同一檔，避免一直接刀">停損後冷卻天數<input class="tin" data-k="cooldown" type="number" value="${st.cooldown ?? 0}"></label>
         <label title="「比大盤」「市場環境」這類條件用哪一檔當大盤">比較大盤<select class="tin" data-s="benchmark">${(st.mkt === 'tw' ? [['', '0050（預設）'], ['t00', '加權指數'], ['00881', '00881 國泰台灣5G+'], ['0052', '0052 富邦科技']] : [['', 'SPY 標普 500（預設）'], ['US.QQQ', 'QQQ 那斯達克 100'], ['US.SOXX', 'SOXX 費城半導體'], ['US.SMH', 'SMH 半導體']]).map(([v, n]) => `<option value="${v}" ${(st.benchmark || '') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
         <div class="muted small">0 代表不使用。回測時資金平均分給股票池每一檔。</div></div>
-      <div class="st-card"><div class="st-card-h">監控與執行</div>
+      ${PUB ? `<div class="pub-note">公開體驗版可以回測、把策略存在這個瀏覽器；盤中監控、推播、自動模擬下單要<a href="#" data-act-dl>下載免費完整版</a>。</div>` : ''}
+      <div class="st-card pub-hide"><div class="st-card-h">監控與執行</div>
         <label class="chk big"><input type="checkbox" data-b="enabled" ${st.enabled ? 'checked' : ''}> 啟用策略（交易時段每分鐘檢查一次，網頁關掉也會繼續）</label>
         <label class="chk big"><input type="checkbox" data-b="alert" ${st.alert ? 'checked' : ''}> 觸發時推播提醒（Telegram／Discord／ntfy，到「設定」開啟）</label>
         <label class="chk big"><input type="checkbox" data-b="auto_trade" ${st.auto_trade ? 'checked' : ''}> 自動在模擬倉下單（進場買進、出場賣出，用模擬資金）</label></div>
@@ -139,6 +141,11 @@ PAGES.strategy = {
   },
   async save() {
     const st = stState.cur; st.name = $('#stName').value.trim() || '我的策略';
+    if (PUB) { // 公開體驗版：策略只存在這個瀏覽器
+      if (!st.id) st.id = 'b' + Date.now().toString(36);
+      stState.list = [...stState.list.filter((x) => x.id !== st.id), JSON.parse(JSON.stringify(st))]; store.set('pub.strategies', stState.list);
+      toast('策略已存在這個瀏覽器（監控與推播要下載完整版）', 4000); this.renderList(); this.renderEditor(); return;
+    }
     const r = await post('/api/strategies', st); if (r.ok) { stState.cur = r.strategy; toast('策略已儲存'); stState.list = await api('/api/strategies'); this.renderList(); this.renderEditor(); }
   },
   async run() {
@@ -178,12 +185,13 @@ $('#stEditor').addEventListener('click', async (e) => {
   const st = stState.cur; if (!st) return; const t = e.target;
   if (t.id === 'stSave') PAGES.strategy.save();
   if (t.id === 'stRun') PAGES.strategy.run();
+  if (t.id === 'stDel' && PUB) { stState.list = stState.list.filter((x) => x.id !== st.id); store.set('pub.strategies', stState.list); stState.cur = null; PAGES.strategy.renderList(); PAGES.strategy.renderEditor(); return; }
   if (t.id === 'stDel') { if (!st.id) { stState.cur = null; PAGES.strategy.renderEditor(); return; } confirmBox('刪除策略', `確定刪除「${esc(st.name)}」？`, '刪除', async () => { await post('/api/strategies/delete', { id: st.id }); stState.cur = null; PAGES.strategy.load(); }); }
   if (t.id === 'stCheck') { if (!st.id) { toast('請先儲存策略'); return; } toast('檢查中…'); const r = await post('/api/strategy/check', {}); toast(r.events?.length ? `觸發 ${r.events.length} 個訊號` : '目前沒有股票符合條件（或策略未啟用）', 4000); PAGES.strategy.events(); }
   if (t.dataset.rm) { st.universe = st.universe.filter((c) => c !== t.dataset.rm); PAGES.strategy.renderEditor(); }
   if (t.id === 'stUseWatch') { st.universe = state.watch.slice(0, 30); PAGES.strategy.renderEditor(); }
   if (t.id === 'stClearUni') { st.universe = []; PAGES.strategy.renderEditor(); }
-  if (t.id === 'stAddBtn') { const v = $('#stAdd').value.trim().toUpperCase(); if (!v) return; const c = st.mkt === 'tw' ? v : 'US.' + v.replace(/^US\./, ''); if (!st.universe.includes(c)) st.universe.push(c); PAGES.strategy.renderEditor(); }
+  if (t.id === 'stAddBtn') { const v = $('#stAdd').value.trim().toUpperCase(); if (!v) return; const fut = st.mkt === 'tw' && searchIdx(v).find((x) => x.mkt === 'fut'); const c = fut ? fut.code : st.mkt === 'tw' ? v : 'US.' + v.replace(/^US\./, ''); if (!st.universe.includes(c)) st.universe.push(c); PAGES.strategy.renderEditor(); }
   const y = t.closest('[data-y]'); if (y) { stState.years = +y.dataset.y; $$('#stYears button').forEach((b) => b.classList.toggle('active', b === y)); }
   const row = t.closest('#stResult tr[data-code]'); if (row) { selectCode(row.dataset.code); setView('chart'); }
 });
@@ -671,6 +679,7 @@ $('#aiBody').addEventListener('click', (e) => {
   const r = e.target.closest('tr[data-code]'); if (r) { selectCode(r.dataset.code); setView('chart'); }
 });
 $('#aiBody').addEventListener('change', async (e) => {
+  if (PUB && ['aiOn', 'aiOnS', 'aiCfg', 'aiCfgS'].includes(e.target.id)) { pubBlock(); PAGES.ai.load(); return; }
   if (e.target.id === 'aiOn' || e.target.id === 'aiOnS') {
     const swing = e.target.id === 'aiOnS', r = await post('/api/ai/config', { mkt: state.mkt, book: swing ? 'swing' : 'long', enabled: e.target.checked });
     toast(`AI ${swing ? '短線' : '長線'}倉${r.enabled ? '已啟用' : '已暫停'}`); PAGES.ai.load();

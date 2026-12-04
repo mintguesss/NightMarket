@@ -409,7 +409,7 @@ def _us_dst_now():
 
 # ---------------- 台指期（近月連續） ----------------
 # K線用奇摩股市的「台指期近一」（WTX&，含夜盤、自動換月），報價用期交所 MIS（日盤 MarketType 0、夜盤 1）
-FUT = {"FUT.TXF": ("TXF", "WTX&", "台指期近月"), "FUT.MXF": ("MXF", "WMT&", "小台指近月")}
+FUT = {"FUT.TXF": ("TXF", "WTX&", "台指期近月"), "FUT.MXF": ("MXF", "WMT&", "小台指近月"), "FUT.TMF": ("TMF", "WTM&", "微台指近月")}
 FUT_DAY, FUT_NIGHT = (8 * 60 + 45, 13 * 60 + 45), (15 * 60, 5 * 60)
 
 
@@ -454,6 +454,8 @@ def fut_quote(code):
         if not r:
             return None
         q = _tfq(r)
+        # 現貨（加權指數）：期交所有給就用，夜盤沒有時用證交所的加權指數（夜盤時是當天收盤）
+        spot = next((_num(x.get("CLastPrice")) for x in rows if x["SymbolID"] == cid + "-S"), None) or (_safe(quotes, ["t00"], {}).get("t00") or {}).get("price")
         ts = int(time.time())
         if q["date"] and q["time"] and len(q["time"]) >= 4:
             t = q["time"].zfill(6)
@@ -465,7 +467,8 @@ def fut_quote(code):
         return {"code": code, "name": name, "contract": q["name"], "mkt": "fut", "price": q["last"] or q["ref"], "prev": q["ref"],
                 "open": q["open"], "high": q["high"], "low": q["low"], "volume": q["vol"], "oi": q["oi"], "bid": q["bid"], "ask": q["ask"],
                 "ts": ts, "tday": _fut_tday(ts), "time": datetime.fromtimestamp(ts, TW).strftime("%H:%M:%S"), "date": q["date"],
-                "session": "NIGHT" if night else "DAY", "isOpen": fut_session() is not None, "currency": "TWD"}
+                "session": "NIGHT" if night else "DAY", "isOpen": fut_session() is not None, "currency": "TWD",
+                "spot": spot, "basis": round((q["last"] or q["ref"]) - spot, 2) if spot and (q["last"] or q["ref"]) else None}
     return cached(f"fq:{code}:{night}", 4, load)
 
 
@@ -1962,8 +1965,11 @@ def _live_bars(code, project=False):
     if not bars or not q or not q.get("price"):
         return bars, q
     last = bars[-1]
-    off = 8 * 3600 if is_tw(code) else -5 * 3600
+    off = 8 * 3600 if is_tw(code) or is_fut(code) else -5 * 3600
     qdate = (q.get("date") or "")
+    if is_fut(code) and q.get("tday"):  # 期貨夜盤算下一個交易日的 K 棒
+        qdate = datetime.fromtimestamp(q["tday"], TW).strftime("%Y%m%d")
+        project = False  # 夜盤＋日盤的量很難依時間推估，不推估
     ldate = datetime.fromtimestamp(last["t"] + off, timezone.utc).strftime("%Y%m%d")
     vol = (q.get("volume") or 0) * (1000 if is_tw(code) else 1)
     if qdate and qdate > ldate:  # 今天的K棒還沒進日K：用即時報價補一根
@@ -2232,14 +2238,19 @@ def check_strategies(force=False):
         if not st.get("enabled") or not (st.get("alert") or st.get("auto_trade")):
             continue
         mkt = st.get("mkt", "tw")
-        live = _market_open(mkt)
-        if not force and not live:
-            continue
         codes = (st.get("universe") or [])[:30]
+        mkt_live = _market_open(mkt)
+        # 台指期、小台、微台照期貨自己的時段檢查：日盤 08:45–13:45、夜盤 15:00–05:00
+        fut_live = mkt == "tw" and any(is_fut(c) for c in codes) and fut_session() is not None
+        if not force and not mkt_live and not fut_live:
+            continue
         need_bench = any(r.get(side, {}).get("k") in S.BENCH_KEYS for g in (st.get("entry"), st.get("exit")) for r in ((g or {}).get("rules") or []) for side in ("a", "b"))
         bench = _safe(lambda x: _live_bars(x)[0], bench_of(st), None) if need_bench else None
         fired = []
         for code in codes:
+            live = fut_live if is_fut(code) else mkt_live
+            if not force and not live:
+                continue
             try:
                 bars, q = _live_bars(code, project=True)
             except Exception as e:
@@ -2247,7 +2258,8 @@ def check_strategies(force=False):
                 continue
             if len(bars) < 30:
                 continue
-            day = datetime.now(TW).strftime("%Y%m%d")
+            # 同一個交易日只推一次；期貨夜盤跨過午夜，算在下一個交易日
+            day = datetime.fromtimestamp(_fut_tday(time.time()), TW).strftime("%Y%m%d") if is_fut(code) else datetime.now(TW).strftime("%Y%m%d")
             acc = paper_load()
             pos = acc["positions"].get(code)
             checks = [("exit", st.get("exit"))] if (st.get("auto_trade") and pos) else [("entry", st.get("entry"))]
@@ -2260,7 +2272,8 @@ def check_strategies(force=False):
                 if key in _fired:
                     continue
                 # 非交易時段手動檢查時，自動交易的策略只回報訊號、不下單，也不記為已觸發，開盤後監控仍會照常下單
-                hold = bool(st.get("auto_trade")) and not live
+                trade = bool(st.get("auto_trade")) and not is_fut(code)  # 期貨不能模擬下單，只推播
+                hold = trade and not live
                 if not hold:
                     _fired[key] = True
                 name = zh_name(code, (q or {}).get("name"))
@@ -2272,7 +2285,7 @@ def check_strategies(force=False):
                     out.append(ev)
                     continue
                 trade_msg = ""
-                if st.get("auto_trade"):
+                if trade:
                     ccy = ccy_of(code)
                     if kind == "entry" and not pos:
                         budget = acc["cash"][ccy] * float(st.get("size_pct") or 100) / 100 / max(1, len(codes))
@@ -3398,8 +3411,126 @@ class ShareHandler(Handler):
         return super().do_POST()
 
 
-def start(port=PORT, host=None, share_port=0, share_url=""):
+# ---------------- 公開體驗版 ----------------
+# 給陌生人直接用的 port：不用密鑰、不用註冊，只能看盤、看 AI 選股、回測；
+# 會改到你資料的功能（模擬下單、策略監控、推播、AI 設定、持股記帳）全部擋掉，並限制每個 IP 的請求速度。
+PUBLIC = {"port": 0, "url": ""}
+PUB_MSG = "公開體驗版不能用這個功能。推播、模擬下單、策略監控、持股記帳請下載免費完整版：https://github.com/mintguesss/NightMarket"
+PUB_GET = {"/api/ping", "/api/list", "/api/quote", "/api/kline", "/api/spark", "/api/inst", "/api/search", "/api/rank", "/api/options",
+           "/api/futures", "/api/strategy/operands", "/api/heatmap", "/api/calweek", "/api/info", "/api/regime", "/api/news", "/api/calendar",
+           "/api/ai/picks", "/api/ai/research", "/api/macro"}
+PUB_GET_STUB = {"/api/strategies": [], "/api/strategy/events": [], "/api/config/notify": {}, "/api/config/alpaca": {"key": "", "secret": ""},
+                "/api/overnight": {"bars": [], "error": "公開體驗版沒有夜盤資料"}}
+PUB_POST_HEAVY = {"/api/backtest", "/api/screener"}  # 吃電腦的計算：每個 IP 每分鐘 6 次、全站同時 2 個
+PUB_LIMIT = {"api": 300, "heavy": 6}  # 每個 IP 每分鐘
+_pub_heavy = threading.BoundedSemaphore(2)
+
+
+class _RateLimit:
+    def __init__(self):
+        self.lock, self.hits = threading.Lock(), {}
+
+    def allow(self, key, limit, window=60):
+        now = time.time()
+        with self.lock:
+            q = [t for t in self.hits.get(key, ()) if t > now - window]
+            ok = len(q) < limit
+            if ok:
+                q.append(now)
+            self.hits[key] = q
+            if len(self.hits) > 20000:  # 清掉很久沒來的 IP
+                self.hits = {k: v for k, v in self.hits.items() if v and v[-1] > now - window}
+            return ok
+
+
+_pub_rl = _RateLimit()
+
+
+class PublicHandler(Handler):
+    """公開體驗版：功能是本機版的子集，個人資料一律看不到也改不到。"""
+    is_share = True
+
+    def _authorized(self):
+        return True
+
+    def _client_ip(self):
+        ip = self.client_address[0]
+        fwd = self.headers.get("X-Forwarded-For")
+        if ip in ("127.0.0.1", "::1") and fwd:  # 經過 tailscale funnel 等反向代理：取代理最後加上的那個
+            ip = fwd.split(",")[-1].strip() or ip
+        return ip
+
+    def _limited(self, kind):
+        if _pub_rl.allow((kind, self._client_ip()), PUB_LIMIT[kind]):
+            return False
+        self.send_json({"ok": False, "error": "請求太頻繁，請稍等一分鐘再試", "msg": "請求太頻繁，請稍等一分鐘再試"}, 429)
+        return True
+
+    def _send_index(self):
+        html = open(os.path.join(ROOT, "web", "index.html"), encoding="utf-8").read()
+        base = PUBLIC["url"].rstrip("/")
+        desc = "免費的台股／美股看盤：證交所即時五檔、台指期／小台／微台即時（含夜盤）、AI 選股、策略回測。不用註冊、手機也能用。"
+        meta = (f'<meta name="description" content="{desc}">'
+                f'<meta property="og:title" content="NightMarket 夜市｜免費台股、台指期即時看盤">'
+                f'<meta property="og:description" content="{desc}"><meta property="og:type" content="website">'
+                + (f'<meta property="og:url" content="{base}/"><meta property="og:image" content="{base}/og.png">' if base else "")
+                + '<meta name="twitter:card" content="summary_large_image">'
+                "<script>window.NM_PUBLIC=1</script>")
+        body = html.replace("</head>", meta + "</head>", 1).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path in ("/", "/index.html"):
+            return self._send_index()
+        if not u.path.startswith("/api/"):
+            return super().do_GET()
+        if self._limited("api"):
+            return
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        try:
+            if u.path == "/api/share":
+                return self.send_json({"enabled": False, "guest": True, "public": True})
+            if u.path in PUB_GET_STUB:
+                return self.send_json(PUB_GET_STUB[u.path])
+            if u.path == "/api/paper":  # 只看得到 AI 模擬倉；「我的」給一個空帳戶
+                acct = q.get("acct", "me")
+                if acct not in ("ai", "ai_s"):
+                    return self.send_json(paper_new())
+                with _paper_lock:
+                    return self.send_json(paper_load(acct))
+            if u.path == "/api/ai/picks":  # 不讓陌生人觸發重新計算
+                return self.send_json(ai_picks_api(q.get("mkt", "tw"), False))
+            if u.path not in PUB_GET:
+                return self.send_json({"ok": False, "error": PUB_MSG, "msg": PUB_MSG, "public": True}, 403)
+        except Exception as e:
+            return self.send_json({"error": str(e)}, 500)
+        return super().do_GET()
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path not in PUB_POST_HEAVY:
+            return self.send_json({"ok": False, "error": PUB_MSG, "msg": PUB_MSG, "public": True}, 403)
+        if self._limited("api") or self._limited("heavy"):
+            return
+        if not _pub_heavy.acquire(blocking=False):
+            return self.send_json({"ok": False, "error": "現在使用的人比較多，請過幾秒再試", "msg": "現在使用的人比較多，請過幾秒再試"}, 429)
+        try:
+            return super().do_POST()
+        finally:
+            _pub_heavy.release()
+
+
+def start(port=PORT, host=None, share_port=0, share_url="", public_port=0, public_url=""):
     os.makedirs(DATA_DIR, exist_ok=True)
+    if public_port:
+        PUBLIC.update(port=public_port, url=public_url)
+        psrv = ThreadingHTTPServer(("127.0.0.1", public_port), PublicHandler)
+        threading.Thread(target=psrv.serve_forever, daemon=True).start()
     if share_port:
         SHARE.update(port=share_port, url=share_url)
         share_token()
@@ -3433,12 +3564,17 @@ if __name__ == "__main__":
     ap.add_argument("--share-port", type=int, default=int(os.environ.get("NM_SHARE_PORT") or 0),
                     help="另開一個只聽本機的分享用 port（要帶密鑰連結才能進），再用 tailscale funnel 等工具公開")
     ap.add_argument("--share-url", default=os.environ.get("NM_SHARE_URL", ""), help="分享 port 對外的網址，例如 https://電腦.tailnet.ts.net:10000")
+    ap.add_argument("--public-port", type=int, default=int(os.environ.get("NM_PUBLIC_PORT") or 0),
+                    help="另開一個只聽本機的公開體驗版 port（不用密鑰、只能看盤與回測，個人資料都擋掉），再用 tailscale funnel 等工具公開")
+    ap.add_argument("--public-url", default=os.environ.get("NM_PUBLIC_URL", ""), help="公開體驗版對外的網址（用在分享預覽圖），例如 https://電腦.tailnet.ts.net")
     args = ap.parse_args()
     PASSWORD = args.password
-    srv = start(args.port, args.host, args.share_port, args.share_url)
+    srv = start(args.port, args.host, args.share_port, args.share_url, args.public_port, args.public_url)
     print(f"看盤已啟動: http://localhost:{args.port}")
     if args.share_port:
         print(f"  分享連結: {share_info()['url']}")
+    if args.public_port:
+        print(f"  公開體驗版: {args.public_url or f'http://localhost:{args.public_port}'}")
     if args.host not in ("127.0.0.1", "localhost"):
         for ip in _lan_ips():
             print(f"  其他裝置可連: http://{ip}:{args.port}")

@@ -97,6 +97,19 @@ const save = (k) => store.set('tw.' + k + (PER_MKT.has(k) ? '.' + state.mkt : ''
 /* ---------- 工具 ---------- */
 const api = (p) => fetch(p).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
 const post = (p, body) => fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+// 公開體驗版（server.py --public-port）：不用註冊，只能看盤、看 AI 選股、回測；模擬下單、推播、持股記帳要下載完整版
+const PUB = !!window.NM_PUBLIC, DL_URL = 'https://github.com/mintguesss/NightMarket#readme';
+if (PUB) { document.body.classList.add('pub'); if (state.paperAcct === 'me') state.paperAcct = 'ai'; }
+document.addEventListener('click', (e) => { if (e.target.closest('[data-act-dl]')) { e.preventDefault(); downloadPanel(); } });
+// 第一次來的訪客：說明這是什麼、不用註冊
+if (PUB && !store.get('pub.welcomed', false)) setTimeout(() => { store.set('pub.welcomed', true); toast('歡迎！這是免費的公開體驗版，不用註冊。台股五檔、台指期／小台／微台都是即時的', 7000); }, 1500);
+function pubBlock() { toast('公開體驗版不能用這個功能，請下載免費完整版', 5000); }
+function downloadPanel() {
+  openModal('下載免費完整版', `<div class="hint">你現在用的是<b>公開體驗版</b>：不用註冊，看盤、即時報價、AI 選股、策略回測都能用。下載完整版（免費、開源）另外還有：</div>
+    <ul class="dl-list"><li>策略觸發時推播到 Telegram／Discord（台指期、小台、微台夜盤也會推）</li><li>模擬下單、自己的模擬倉</li><li>持股記帳：多幣別換算台幣、再平衡試算</li><li>策略存在自己電腦、盤中每分鐘自動檢查</li></ul>
+    <div class="hint">Windows 下載 .exe 雙擊就能用；macOS、Linux 用 Python 啟動，不用裝任何套件。資料都存在你自己的電腦。</div>`,
+    [{ label: '關閉' }, { label: '前往下載', act: () => { window.open(DL_URL, '_blank', 'noopener'); } }]);
+}
 const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'down' : 'flat');
 const fmtP = (v, d = 2) => (v == null || isNaN(v) ? '--' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
 const pxDp = (v) => (Math.abs(v) >= 10000 ? 0 : 2); // 韓圜、日圓這類大數字價格不顯示小數
@@ -112,7 +125,7 @@ const regionOf = (c) => REGION_ZH[c.split('.').pop()] || '國際';
 const isTW = (c) => !c.includes('.') && c !== 't00' && c !== 'o00';
 const isEtf = (c) => /^00/.test(c) || ['US.QQQ', 'US.SPY', 'US.VOO', 'US.SOXX', 'US.SMH', 'US.DIA', 'US.IWM', 'US.TQQQ', 'US.SOXL'].includes(c);
 const isOpt = (c) => c.startsWith('OPT.');
-const isFut = (c) => c.startsWith('FUT.'); // 台指期近月 FUT.TXF、小台指近月 FUT.MXF
+const isFut = (c) => c.startsWith('FUT.'); // 台指期近月 FUT.TXF、小台指近月 FUT.MXF、微台指近月 FUT.TMF
 const showCode = (c) => (c.startsWith('US.') ? c.slice(3) : isFut(c) ? c.slice(4) : isGL(c) ? c.slice(2).replace(/\.[A-Z]{1,3}$/, '') : c.startsWith('Y.') ? c.slice(2).replace(/=F$|-USD$/, '') : isOpt(c) ? (c.startsWith('OPT.TW:') ? '台指選' : '美股選擇權') : c);
 const multOf = (c) => (c.startsWith('OPT.TW:') ? 50 : c.startsWith('OPT.US:') ? 100 : 1);
 const mktOf = (c) => (isUS(c) ? 'us' : state.listMap[c]?.mkt || state.quotes[c]?.mkt);
@@ -898,7 +911,8 @@ function renderSide() {
   $('#sidePrice').innerHTML = q ? `<span class="big num ${k}">${fmtP(q.price, pxDp(q.price))}</span><span class="chg num ${k}">${d > 0 ? "▲" : d < 0 ? "▼" : ""}${fmtP(Math.abs(d), pxDp(q.price))}　${sign(pct)}${pct.toFixed(2)}%</span>` : '<span class="big num">--</span>';
   const ds = q?.date ? `${q.date.slice(4, 6)}/${q.date.slice(6)}` : '';
   const SESL = { REGULAR: '交易中', PRE: '盤前交易中', POST: '盤後交易中', OVERNIGHT: q?.ext?.night ? '夜盤交易中' : '夜盤時段（到設定填 Alpaca 金鑰可看夜盤）', CLOSED: '已收盤' };
-  let st = q ? `${!tw && !isIdx && q.session ? SESL[q.session] : isOpenFor(c) ? '交易中' : '已收盤'}　${ds} ${q.time || ''}（${tw || isIdx ? '台北' : '交易所時間'}）${q.source === 'yahoo' && tw ? '　·Yahoo' : ''}` : '';
+  const fut = isFut(c), futSt = q?.isOpen ? (q.session === 'NIGHT' ? '夜盤交易中' : '日盤交易中') : '已收盤';
+  let st = q ? `${fut ? futSt : !tw && !isIdx && q.session ? SESL[q.session] : isOpenFor(c) ? '交易中' : '已收盤'}　${ds} ${q.time || ''}（${tw || isIdx || fut ? '台北' : '交易所時間'}）${q.source === 'yahoo' && tw ? '　·Yahoo' : ''}` : '';
   if (q?.ext) { const ed = q.ext.price - q.price; st += `<div class="${cls(ed)}">${q.ext.label} ${fmtP(q.ext.price)}　${sign(ed)}${fmtP(ed)} (${sign(ed)}${((ed / q.price) * 100).toFixed(2)}%)　${q.ext.time || ''}</div>`; }
   $('#sideStatus').innerHTML = st;
   $('#sideNote').hidden = !state.notes[c] && !state.memos[c];
@@ -925,7 +939,11 @@ $('#favBtn').addEventListener('click', () => (state.watch.includes(state.code) ?
 function renderBook() {
   const el = $('#tabBook'), q = state.quotes[state.code];
   if (state.code === 't00') { el.innerHTML = '<div class="empty">指數沒有五檔報價</div>'; return; }
-  if (isFut(state.code)) { const q = state.quotes[state.code]; el.innerHTML = `<div class="empty">${esc(q?.contract || '')}　買 ${fmtP(q?.bid, 0)}／賣 ${fmtP(q?.ask, 0)}<br><span class="small">完整期貨報價請到「期權」頁</span></div>`; return; }
+  if (isFut(state.code)) {
+    const q = state.quotes[state.code], b = q?.basis;
+    const basis = b == null ? '' : `<br>對加權指數 <b class="num ${cls(b)}">${b >= 0 ? '正' : '逆'}價差 ${fmtP(Math.abs(b), 0)}</b> 點<span class="small muted">（現貨 ${fmtP(q.spot, 2)}${q.session === 'NIGHT' ? '，夜盤時是當天收盤' : ''}）</span>`;
+    el.innerHTML = `<div class="empty">${esc(q?.contract || '')}　買 ${fmtP(q?.bid, 0)}／賣 ${fmtP(q?.ask, 0)}${basis}<br><span class="small">完整期貨報價請到「期權」頁</span></div>`; return;
+  }
   if (!isTW(state.code)) { el.innerHTML = '<div class="empty">免費資料源沒有美股五檔<br>（需付費 Level 2 行情）</div>'; return; }
   if (!q || (!q.asks?.length && !q.bids?.length)) { el.innerHTML = `<div class="empty">目前沒有五檔資料<br>${q?.source === 'yahoo' ? '（證交所 MIS 暫時連不上，改用 Yahoo 延遲報價，沒有五檔）' : '（盤後或尚未開盤）'}</div>`; return; }
   const mx = Math.max(1, ...[...q.asks, ...q.bids].map((x) => x.v || 0));
@@ -1062,6 +1080,7 @@ $('#nav').addEventListener('click', (e) => {
   if (b.dataset.act === 'alerts') alertsPanel();
   if (b.dataset.act === 'index') { selectCode(MKT_INDEX[state.mkt]); setView('chart'); }
   if (b.dataset.act === 'settings') settingsPanel();
+  if (b.dataset.act === 'download') downloadPanel();
   if (b.dataset.act === 'fullscreen') toggleFullscreen(document.documentElement);
   if (b.dataset.act === 'lang') setLang(LANG === 'en' ? 'zh' : 'en');
 });
@@ -1071,8 +1090,8 @@ function settingsPanel() {
     <div class="fld"><label>漲跌顏色</label><select id="stColor"><option value="redUp" ${S.colorMode === 'redUp' ? 'selected' : ''}>紅漲綠跌（台灣習慣）</option><option value="greenUp" ${S.colorMode === 'greenUp' ? 'selected' : ''}>綠漲紅跌（歐美習慣）</option></select></div>
     <div class="fld"><label>盤中更新頻率</label><select id="stRef">${[5, 10, 30].map((s) => `<option value="${s}" ${S.refresh === s ? 'selected' : ''}>每 ${s} 秒</option>`).join('')}</select></div>
     <div class="fld"><label>語言 Language</label><select id="stLang"><option value="zh" ${LANG === 'zh' ? 'selected' : ''}>繁體中文</option><option value="en" ${LANG === 'en' ? 'selected' : ''}>English</option></select></div>
-    <div class="fld"><label>夜盤資料</label><button class="btn sec" id="stAlpaca">設定 Alpaca 金鑰</button></div>
-    <div class="fld"><label>推播通知</label><button class="btn sec" id="stNotify">設定 Telegram／Discord／ntfy</button></div>
+    <div class="fld pub-hide"><label>夜盤資料</label><button class="btn sec" id="stAlpaca">設定 Alpaca 金鑰</button></div>
+    <div class="fld pub-hide"><label>推播通知</label><button class="btn sec" id="stNotify">設定 Telegram／Discord／ntfy</button></div>
     <div class="fld" id="stShareRow" style="display:none"><label>分享給朋友</label><button class="btn sec" id="stShare">取得分享連結</button></div>
     <div class="fld"><label>版面</label><button class="btn sec" id="stLayout">重設左右欄寬度</button></div>
     <div class="fld"><label>資料</label><button class="btn sec" id="stExport">匯出設定與自選</button><button class="btn sec" id="stImport">匯入</button></div>
@@ -1169,7 +1188,8 @@ function searchTW(qs) {
 }
 // 指數與期貨：打「台指」「大盤」「TX」也找得到
 const IDX_SEARCH = [{ code: 't00', name: '加權指數', k: '加權指數 台指 大盤 taiex twii t00', mkt: 'idx' }, { code: 'o00', name: '櫃買指數', k: '櫃買指數 otc o00', mkt: 'idx' },
-  { code: 'FUT.TXF', name: '台指期近月', k: '台指期近月 台指期 大台 txf tx wtx', mkt: 'fut' }, { code: 'FUT.MXF', name: '小台指近月', k: '小台指近月 小台指 小台 mxf mtx', mkt: 'fut' }];
+  { code: 'FUT.TXF', name: '台指期近月', k: '台指期近月 台指期 大台 txf tx wtx', mkt: 'fut' }, { code: 'FUT.MXF', name: '小台指近月', k: '小台指近月 小台指 小台 mxf mtx', mkt: 'fut' },
+  { code: 'FUT.TMF', name: '微台指近月', k: '微台指近月 微台指 微台 微型台指 tmf', mkt: 'fut' }];
 function searchIdx(qs) { qs = qs.trim().toLowerCase(); return qs ? IDX_SEARCH.filter((s) => s.k.includes(qs)) : []; }
 // 本機中文名稱表（美股＋其他股市），打中文立刻有結果，不用等 Yahoo
 function searchZh(qs) {
