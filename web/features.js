@@ -373,7 +373,7 @@ PAGES.multi = {
   },
   leave() { clearInterval(mtState.timer); mtState.charts.forEach((c) => { try { c.chart.remove(); } catch {} }); mtState.charts = []; },
   build() {
-    this.leave(); const n = mtState.layout, codes = mtCodes(), cols = n === 4 ? 2 : 3;
+    this.leave(); const n = mtState.layout, codes = mtCodes(), cols = n === 4 ? 2 : n === 8 ? 4 : 3;
     $('#mtGrid').style.gridTemplateColumns = `repeat(${cols}, 1fr)`; $('#mtGrid').style.gridTemplateRows = `repeat(${Math.ceil(n / cols)}, 1fr)`;
     $('#mtGrid').innerHTML = Array.from({ length: n }, (_, i) => `<div class="mt-cell" data-i="${i}"><div class="mt-h"><input class="tin mt-code" value="${esc(showCode(codes[i] || ''))}" placeholder="代號"><b class="mt-name"></b><span class="flex1"></span><span class="mt-q num"></span><button class="icon-btn" data-open title="開啟大圖">⤢</button></div><div class="mt-chart"></div></div>`).join('');
     $$('#mtGrid .mt-cell').forEach((cell, i) => {

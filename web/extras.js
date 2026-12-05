@@ -12,7 +12,19 @@ const SENTI_PART = {
   vix: ['波動率', (v) => `VIX 比 50 日均值 ${sign(v)}${(v * 100).toFixed(1)}%`],
   safe: ['避險需求', (v) => `股票減公債 20 日報酬 ${sign(v)}${(v * 100).toFixed(1)}%`],
   junk: ['垃圾債需求', (v) => `高收益債利差 ${v.toFixed(2)}%`],
+  tmom: ['股市動能', (v) => `加權指數距 125 日線 ${sign(v)}${(v * 100).toFixed(1)}%`],
+  tvol: ['波動', (v) => `20 日波動度（年化）${(v * 100).toFixed(1)}%`],
+  fx: ['資金流向', (v) => `美元兌台幣 20 日 ${sign(v)}${(v * 100).toFixed(2)}%`],
+  pos: ['52 週位置', (v) => `在一年高低區間的 ${(v * 100).toFixed(0)}% 處`],
 };
+// 市場情緒：美股、台股是自己算的；加密用 alternative.me 的公開指數
+const SENTI_MKT = [['us', '美股', 'sentiment'], ['tw', '台股', 'sentiment_tw'], ['crypto', '加密', 'sentiment_crypto']];
+const SENTI_NOTE = {
+  us: '四個指標各自跟過去一年比較後平均：股市動能、VIX 波動率、股票對公債的避險需求、高收益債利差。',
+  tw: '四個指標平均：加權指數動能、波動度、美元兌台幣（台幣貶值代表資金流出）各自跟過去一年比的百分位，加上指數在 52 週高低區間的位置。',
+  crypto: '來源：alternative.me 的加密貨幣恐懼貪婪指數（綜合波動、交易量、社群熱度、比特幣市占、搜尋趨勢），每天更新一次。',
+};
+let sentiMkt = store.get('tw.sentiMkt', 'us');
 const sentiLabel = (s) => (s == null ? ['--', ''] : s < 25 ? ['極度恐慌', 'down'] : s < 45 ? ['恐慌', 'down'] : s <= 55 ? ['中性', 'flat'] : s <= 75 ? ['貪婪', 'up'] : ['極度貪婪', 'up']);
 
 PAGES.macro = {
@@ -38,7 +50,8 @@ PAGES.macro = {
   tick() { if (!this.qt || Date.now() - this.qt > 30000) { this.qt = Date.now(); this.refresh(); } },
   render() {
     const d = this.data; if (!d) return;
-    const S = d.sentiment, [lbl, lc] = sentiLabel(S?.score), f1 = (v) => (v == null ? '--' : Math.round(v));
+    if (!SENTI_MKT.some(([k]) => k === sentiMkt)) sentiMkt = 'us';
+    const [, mktName, skey] = SENTI_MKT.find(([k]) => k === sentiMkt), S = d[skey], [lbl, lc] = sentiLabel(S?.score), f1 = (v) => (v == null ? '--' : Math.round(v));
     const chg = (a, b) => (a == null || b == null ? '--' : `${sign(a - b)}${(a - b).toFixed(2)}`);
     const fredCard = (id) => {
       const x = d.series[id]; if (!x) return '';
@@ -52,22 +65,23 @@ PAGES.macro = {
         <div class="v num ${k}">${fmtP(q?.price, dp)}</div><div class="s num ${k}">${q ? `${sign(dd)}${fmtP(dd, dp)}　${sign(pct)}${pct.toFixed(2)}%` : '--'}</div><canvas></canvas></div>`;
     };
     $('#macroBody').innerHTML = `
-      <div class="sec-title"><b>市場情緒</b><span>自己算的，不是 CNN 恐懼貪婪指數</span></div>
+      <div class="sec-title"><b>市場情緒</b><span class="seg senti-tabs">${SENTI_MKT.map(([k, n]) => `<button data-sm="${k}" class="${k === sentiMkt ? 'active' : ''}">${n}</button>`).join('')}</span><span>${sentiMkt === 'crypto' ? '加密恐懼貪婪指數' : '自己算的，不是 CNN 恐懼貪婪指數'}</span></div>
       ${S ? `<div class="senti-wrap">
-        <div class="card senti"><div class="k"><span>美股市場情緒（0–100）</span><span>${esc(S.date)}</span></div>
+        <div class="card senti"><div class="k"><span>${mktName}市場情緒（0–100）</span><span>${esc(S.date)}</span></div>
           <div class="senti-v"><b class="num">${f1(S.score)}</b><span class="${lc}">${lbl}</span></div>
           <div class="senti-bar"><i style="left:${Math.max(0, Math.min(100, S.score))}%"></i></div>
           <div class="senti-scale"><span>極度恐慌</span><span>中性</span><span>極度貪婪</span></div>
           <div class="s num">一週前 ${f1(S.w1)}　一個月前 ${f1(S.m1)}　一年前 ${f1(S.y1)}</div></div>
-        <div class="card senti-parts"><div class="k"><span>組成（各自跟過去一年比的百分位）</span></div>
+        <div class="card senti-parts"><div class="k"><span>${S.parts.length ? '組成（各自跟過去一年比的百分位）' : '說明'}</span></div>
+          ${S.parts.length ? '' : `<div class="hint" style="padding:6px 2px">${SENTI_NOTE.crypto}</div>`}
           ${S.parts.map((p) => { const [n, fx] = SENTI_PART[p.key] || [p.key, String]; const [pl, pc] = sentiLabel(p.score);
             return `<div class="sp-row"><span class="sp-n">${n}</span><span class="sp-bar"><i class="${pc}" style="width:${p.score ?? 0}%"></i></span><b class="num ${pc}">${f1(p.score)}</b><small class="muted">${p.value == null ? '--' : esc(fx(p.value))}</small></div>`; }).join('')}</div>
         <div class="card senti-hist"><div class="k"><span>近一年</span><span>${esc(S.hist_dates?.[0] || '')} ～ ${esc(S.hist_dates?.[1] || '')}</span></div><canvas id="sentiCv"></canvas></div>
-      </div>` : '<div class="empty">市場情緒暫時算不出來（行情資料不足）</div>'}
+      </div><div class="hint" style="padding:4px 2px 0">${SENTI_NOTE[sentiMkt]}它描述的是現在市場有多緊張，不是漲跌預測。</div>` : '<div class="empty">市場情緒暫時算不出來（行情資料不足）</div>'}
       ${MACRO_GROUPS.map(([t, ids, note]) => `<div class="sec-title"><b>${t}</b>${note ? `<span>${note}</span>` : ''}</div><div class="cards">${ids.map(fredCard).join('')}</div>`).join('')}
       <div class="sec-title"><b>匯率・避險</b><span>點卡片可以開走勢圖</span></div><div class="cards">${MACRO_QUOTES.map(quoteCard).join('')}</div>
       <div class="hint" style="padding:16px">利率、利差、通膨、就業來自美國聖路易聯準銀行（FRED）公開資料，通常落後 1 個交易日，CPI、失業率是每月公布。
-        市場情緒由四個指標各自跟過去一年比較後平均：股市動能、VIX 波動率、股票對公債的避險需求、高收益債利差。它描述的是現在市場有多緊張，不是漲跌預測。</div>`;
+        市場情緒的算法寫在上面各市場的說明裡。</div>`;
     $$('#macroBody [data-fred]').forEach((el) => { const x = d.series[el.dataset.fred]; drawSpark(el.querySelector('canvas'), { c: x.spark, prev: x.spark[0] }, 80, 32); });
     $$('#macroBody .card.click').forEach((el) => { if (state.sparks[el.dataset.code]) drawSpark(el.querySelector('canvas'), state.sparks[el.dataset.code], 80, 32, el.dataset.code); });
     if (S) this.drawHist($('#sentiCv'), S.hist);
@@ -84,7 +98,8 @@ PAGES.macro = {
   },
 };
 $('#macroBody').addEventListener('click', (e) => { const c = e.target.closest('.card.click'); if (c) { selectCode(c.dataset.code); setView('chart'); } });
-window.addEventListener('resize', () => { if (state.view === 'macro' && PAGES.macro.data?.sentiment) PAGES.macro.drawHist($('#sentiCv'), PAGES.macro.data.sentiment.hist); });
+window.addEventListener('resize', () => { const S = PAGES.macro.data?.[SENTI_MKT.find(([k]) => k === sentiMkt)?.[2]]; if (state.view === 'macro' && S) PAGES.macro.drawHist($('#sentiCv'), S.hist); });
+$('#macroBody').addEventListener('click', (e) => { const b = e.target.closest('[data-sm]'); if (!b) return; sentiMkt = b.dataset.sm; store.set('tw.sentiMkt', sentiMkt); PAGES.macro.render(); });
 
 /* ---------- 真實持股記帳 ---------- */
 // 資料存在伺服器這台電腦的 holdings.json（不進 git）；從分享連結連進來的人一律看不到

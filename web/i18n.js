@@ -9,6 +9,12 @@ const LANG = (() => {
 document.documentElement.lang = LANG === 'en' ? 'en' : 'zh-Hant';
 
 const I18N_EN = {
+  // 新指標、重播、圖卡、市場情緒
+  '超級趨勢': 'SuperTrend', '一目均衡': 'Ichimoku', '唐奇安': 'Donchian', '肯特納': 'Keltner', '吞噬K': 'Engulfing', '量分布': 'Vol Profile',
+  '▶ 重播': '▶ Replay', '📷 圖卡': '📷 Card', '重播': 'Replay', 'K 線重播': 'Bar replay','⟲ 起點': '⟲ Start', '🎲 隨機': '🎲 Random', '✕ 結束': '✕ Exit',
+  '分享圖卡': 'Share card', '複製圖片': 'Copy image', '下載': 'Download', '分享…': 'Share…', '1080×1350，適合 Threads、IG 直式貼文': '1080×1350, sized for Threads / Instagram posts',
+  '加密': 'Crypto', '加密恐懼貪婪指數': 'Crypto Fear & Greed Index', '在圖上點一根K棒當起點（之後的K棒會先藏起來）': 'Click a bar to start replay (later bars are hidden)',
+  '已經播到最新一根': 'Reached the latest bar', '重播請先切到 K 線週期（日K、60分…）': 'Switch to a candlestick period to replay', '已複製，可以直接貼上': 'Copied — paste it anywhere',
   // 導覽
   '看盤': 'Chart', '自選': 'Watchlist', '市場': 'Markets', '熱力圖': 'Heatmap', '排行': 'Movers', '選股': 'Screener', '策略': 'Strategies',
   '期權': 'Options', '資訊': 'Info', '日曆': 'Calendar', '模擬倉': 'Paper', '大盤': 'Index', '提醒': 'Alerts', '設定': 'Settings', '更多': 'More',

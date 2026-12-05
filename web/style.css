@@ -898,3 +898,20 @@ body.pub .pub-hide { display: none !important; }
 .dl-list { margin: 6px 0 10px 18px; line-height: 1.9; }
 .pub-note { border: 1px dashed var(--line, #333); border-radius: 8px; padding: 10px 12px; margin: 8px 0; font-size: 13px; }
 .pub-note a { color: var(--accent, #f5a524); }
+
+/* K 線重播控制列 */
+.replay-bar { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 4px; padding: 5px 8px;
+  background: var(--panel, #161a23); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px #0006; font-size: 12px; white-space: nowrap; }
+.replay-bar[hidden] { display: none; }
+.replay-bar button, .replay-bar select { background: transparent; border: 1px solid var(--line); color: inherit; border-radius: 5px; padding: 3px 7px; cursor: pointer; font-size: 12px; }
+.replay-bar button:hover { border-color: var(--accent, #3d8bfd); }
+.replay-bar .rp-t { font-weight: 600; margin-right: 2px; }
+.replay-bar .rp-n { opacity: .7; min-width: 70px; text-align: center; }
+.replay-bar.picking { outline: 2px solid #f5a524; }
+body.mobile .replay-bar { left: 6px; right: 6px; transform: none; flex-wrap: wrap; justify-content: center; gap: 4px; }
+body.mobile .replay-bar .rp-t { display: none; }
+body.mobile .replay-bar .rp-n { min-width: 0; }
+.vp-layer { z-index: 3; }
+.chart-wrap.card-snap { position: fixed; left: -12000px; top: 0; width: 1000px; height: 900px; flex: none; }
+.senti-tabs { display: inline-flex; gap: 2px; }
+.senti-tabs button { font-size: 12px; padding: 2px 10px; }

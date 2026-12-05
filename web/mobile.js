@@ -50,6 +50,8 @@
     globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>',
     theme: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 000 18z" fill="currentColor"/></svg>',
     index: '<svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 6-8 3 3"/></svg>',
+    replay: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l5.5-3.5z" fill="currentColor"/></svg>',
+    cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
     multi: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>',
   };
   const sheet = document.createElement('div'); sheet.className = 'msheet';
@@ -59,7 +61,9 @@
     const tiles = [['ai', 'AI 選股'], ['macro', '總經'], ...(PUB ? [] : [['holdings', '資產']]), ['heatmap', '熱力圖'], ['screener', '選股'], ['strategy', '策略回測'], ['options', '期權'], ['news', '資訊'], ['calendar', '日曆'], ['rank', '排行']]
       .map(([v, n]) => `<button class="mtile" data-sv="${v}"><span class="ico">${icon(`[data-view="${v}"]`)}</span>${n}</button>`).join('') +
       `<button class="mtile" data-sv="multi"><span class="ico">${SVG.multi}</span>多圖</button>` +
-      `<button class="mtile" data-sa="index"><span class="ico">${SVG.index}</span>大盤走勢</button>`;
+      `<button class="mtile" data-sa="index"><span class="ico">${SVG.index}</span>大盤走勢</button>` +
+      `<button class="mtile" data-sa="replay"><span class="ico">${SVG.replay}</span>K 線重播</button>` +
+      `<button class="mtile" data-sa="card"><span class="ico">${SVG.cam}</span>分享圖卡</button>`;
     const light = curTheme() === 'light';
     sheet.innerHTML = `<div class="grab"></div><div class="msheet-h">功能</div><div class="msheet-grid">${tiles}</div>
       <div class="msheet-h">偏好設定</div><div class="msheet-list">
@@ -85,6 +89,10 @@
     if (a === 'fs') toggleFullscreen(document.documentElement);
     if (a === 'settings') settingsPanel();
     if (a === 'download') downloadPanel();
+    if (a === 'replay' || a === 'card') { // 這兩個要在個股圖表頁用：先進目前這檔的圖表頁，等圖表排好再觸發桌機版按鈕
+      if (!detail || state.view !== 'chart') { if (!detail) prevView = state.view; detail = true; if (state.view !== 'chart') _setView('chart'); apply(); }
+      setTimeout(() => $(a === 'replay' ? '#replayBtn' : '#shareBtn').click(), 250);
+    }
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 

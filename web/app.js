@@ -267,6 +267,35 @@ const draw = new Drawings($('#paneMain'), mainChart, {
   save: (items) => store.set('tw.draw.' + state.code, items),
 });
 
+// 成交量分布（量分布指標）：畫在主圖右側，跟著畫面上看得到的那段K棒重算
+const vpLayer = (() => {
+  const pane = $('#paneMain'), cv = document.createElement('canvas'); cv.className = 'draw-layer vp-layer'; pane.appendChild(cv);
+  const ctx = cv.getContext('2d'); let w = 0, h = 0, raf = 0;
+  const resize = () => { const r = pane.getBoundingClientRect(), d = devicePixelRatio || 1; w = r.width; h = r.height; cv.width = w * d; cv.height = h * d; ctx.setTransform(d, 0, 0, d, 0, 0); paint(); };
+  function paint() {
+    ctx.clearRect(0, 0, w, h);
+    const cfg = state.vp, bars = state.bars; if (!cfg || !primary || !bars?.length || PERIODS[state.period].line) return;
+    const r = mainChart.timeScale().getVisibleLogicalRange(); if (!r) return;
+    const a = Math.max(0, Math.ceil(r.from)), z = Math.min(bars.length - 1, Math.floor(r.to)); if (z - a < 2) return;
+    const pr = IND.profile(bars.slice(a, z + 1), Math.max(10, Math.min(120, +cfg.rows || 40)), Math.max(10, Math.min(99, +cfg.va || 70))); if (!pr) return;
+    const plotW = w - (mainChart.priceScale('right').width() || 0), maxW = plotW * 0.28;
+    for (let k = 0; k < pr.tot.length; k++) {
+      const y1 = primary.priceToCoordinate(pr.lo + k * pr.step), y2 = primary.priceToCoordinate(pr.lo + (k + 1) * pr.step);
+      if (y1 == null || y2 == null) continue;
+      const top = Math.min(y1, y2) + 0.5, hh = Math.max(1, Math.abs(y1 - y2) - 1), inVA = k >= pr.va[0] && k <= pr.va[1], al = inVA ? '66' : '2e';
+      const wu = (pr.up[k] / pr.max) * maxW, wd = (pr.dn[k] / pr.max) * maxW;
+      ctx.fillStyle = UP + al; ctx.fillRect(plotW - wu - wd, top, wu, hh);
+      ctx.fillStyle = DOWN + al; ctx.fillRect(plotW - wd, top, wd, hh);
+    }
+    const yp = primary.priceToCoordinate(pr.lo + (pr.poc + 0.5) * pr.step);
+    if (yp != null) { ctx.strokeStyle = '#f5a524'; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(0, yp); ctx.lineTo(plotW, yp); ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle = '#f5a524'; ctx.font = '11px sans-serif'; ctx.fillText('POC', 6, yp - 3); }
+  }
+  const redraw = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); };
+  new ResizeObserver(resize).observe(pane);
+  mainChart.timeScale().subscribeVisibleLogicalRangeChange(redraw); mainChart.subscribeCrosshairMove(redraw);
+  return { redraw };
+})();
+
 function clearSeries(chart, list) { if (SOFT) return; list.forEach((s) => chart.removeSeries(s)); list.length = 0; }
 // 軟更新模式：不刪掉重建圖層，而是依建立順序拿回原本的 series 換資料。畫面不閃、縮放和位置不動
 let SOFT = null;
@@ -362,18 +391,24 @@ function renderMain() {
       if (!inRegular(b.t)) { const c = (b.c >= b.o ? UP : DOWN) + '66'; Object.assign(o, { color: c, borderColor: c, wickColor: c }); } // 盤前盤後K棒半透明
       return o;
     }));
+    const marks = []; state.vp = null;
     state.overlays.forEach((k) => {
       const def = IND.MAIN[k]; if (!def) return;
+      const r = def.calc(bars, IND.get('main', k));
       // 均線等疊加線不參與價格軸自動縮放：價格軸只看畫面上K棒的高低點，不會被遠處的長天期均線撐大
-      def.calc(bars, IND.get('main', k)).lines.forEach((l) => { addLine(mainChart, mainSeries, l, bars).applyOptions({ autoscaleInfoProvider: () => null }); overlayInfo.push(l); });
+      r.lines.forEach((l) => { addLine(mainChart, mainSeries, l, bars).applyOptions({ autoscaleInfoProvider: () => null }); overlayInfo.push(l); });
+      if (r.marks) marks.push(...r.marks);
+      if (r.profile) state.vp = IND.get('main', k);
     });
+    // 吞噬K：多頭吞噬標在K棒下面、空頭吞噬標在上面
+    primary.setMarkers(marks.sort((x, y) => x.i - y.i).map((m) => ({ time: toTime(bars[m.i].t), position: m.up ? 'belowBar' : 'aboveBar', color: m.up ? UP : DOWN, shape: m.up ? 'arrowUp' : 'arrowDown', text: LANG === 'en' ? 'E' : '吞' })));
     if (state.fan && FAN[state.period]) addFan(bars);
     // 價格提醒線
     const al = state.alerts[state.code];
     if (al?.above) priceLine(primary, { price: al.above, color: '#f5a524', lineStyle: 1, title: '提醒↑', axisLabelVisible: true });
     if (al?.below) priceLine(primary, { price: al.below, color: '#f5a524', lineStyle: 1, title: '提醒↓', axisLabelVisible: true });
   }
-  updateLegend(bars.length - 1); draw.redraw(); setTimeout(() => draw.redraw(), 80);
+  updateLegend(bars.length - 1); draw.redraw(); setTimeout(() => draw.redraw(), 80); vpLayer.redraw(); setTimeout(() => vpLayer.redraw(), 80);
 }
 
 function renderSubs() {
@@ -493,6 +528,7 @@ function aggregate(bars, agg, off) {
 
 let klineSeq = 0;
 async function loadKline(keepRange = false) {
+  if (state.replay) { if (keepRange) return; replay.stop(false); } // 重播中不更新；換股、換週期就結束重播
   const P = PERIODS[state.period], seq = ++klineSeq, code = state.code;
   if (!keepRange) $('#loading').classList.add('show');
   try {
@@ -567,6 +603,7 @@ async function loadKline(keepRange = false) {
   } finally { if (seq === klineSeq) $('#loading').classList.remove('show'); }
 }
 function liveUpdate() {
+  if (state.replay) return;
   let q = state.quotes[state.code]; const P = PERIODS[state.period];
   if (sessOn() && state.sessMode === 'auto' && state.sessShown && sessResolved() !== state.sessShown) { loadKline(); return; }
   if (sessOn() && state.tickWin && q && ((state.sessShown === 'night' && !q.ext?.night) || (q.ext?.ts || q.ts) >= state.tickWin[1])) return;
@@ -603,7 +640,7 @@ $('#indTabs').addEventListener('click', (e) => { const b = e.target.closest('[da
 $('#overlaySel').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.og !== undefined) {
-    openMenu(b.getBoundingClientRect().left - 120, b.getBoundingClientRect().bottom + 4, Object.entries(IND.MAIN).map(([k, d]) => ({ label: d.name + ' 參數…', act: () => editParams('main', k) })));
+    openMenu(b.getBoundingClientRect().left - 120, b.getBoundingClientRect().bottom + 4, Object.entries(IND.MAIN).filter(([, d]) => d.params.length).map(([k, d]) => ({ label: d.name + ' 參數…', act: () => editParams('main', k) })));
     e.stopPropagation(); return;
   }
   const k = b.dataset.o, i = state.overlays.indexOf(k);
@@ -1492,4 +1529,107 @@ function toggleFan() {
 }
 $('#fanBtn').addEventListener('click', toggleFan);
 $('#fanBtn').classList.toggle('active', state.fan);
+
+/* ---------- K 線重播：選一根K棒當起點，後面的先藏起來，一根一根播出來練盤感 ---------- */
+const replay = (() => {
+  const bar = document.createElement('div'); bar.className = 'replay-bar'; bar.hidden = true;
+  bar.innerHTML = `<span class="rp-t">重播</span><button data-rp="pick" title="重新選起點">⟲ 起點</button><button data-rp="rand" title="隨機挑一段">🎲 隨機</button>
+    <button data-rp="play" class="rp-play" title="播放／暫停（空白鍵）">▶</button><button data-rp="step" title="下一根（→）">⏭</button>
+    <select data-rp="speed" title="速度"><option value="1000">1x</option><option value="500">2x</option><option value="250">4x</option><option value="100">10x</option></select>
+    <span class="rp-n num"></span><button data-rp="stop" title="結束重播，回到最新">✕ 結束</button>`;
+  $('#paneMain').appendChild(bar);
+  let picking = false, timer = 0;
+  const R = () => state.replay;
+  function info() { const r = R(); if (!r) return; bar.querySelector('.rp-n').textContent = `${state.bars.length} / ${r.all.length}`; bar.querySelector('.rp-play').textContent = timer ? '⏸' : '▶'; }
+  function show(i) {
+    const r = R(); r.i = Math.max(1, Math.min(r.all.length - 1, i)); state.bars = r.all.slice(0, r.i + 1);
+    rerender(false); const n = state.bars.length; mainChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 100), to: n + 15 }); info();
+  }
+  function step() {
+    const r = R(); if (!r) return;
+    if (r.i >= r.all.length - 1) { pause(); toast('已經播到最新一根'); return; }
+    r.i++; state.bars.push(r.all[r.i]); const rg = mainChart.timeScale().getVisibleLogicalRange(); softRender();
+    const n = state.bars.length; if (rg && rg.to < n + 3) mainChart.timeScale().setVisibleLogicalRange({ from: rg.from + 1, to: rg.to + 1 }); // 跟著往右捲
+    info();
+  }
+  function pause() { clearInterval(timer); timer = 0; info(); }
+  function play() { if (timer) return pause(); timer = setInterval(step, +bar.querySelector('[data-rp=speed]').value); info(); }
+  function start() {
+    if (PERIODS[state.period].line) { toast('重播請先切到 K 線週期（日K、60分…）'); return; }
+    if ((state.bars || []).length < 60) { toast('K 棒太少，沒辦法重播'); return; }
+    if (!R()) state.replay = { all: state.bars.slice(), i: state.bars.length - 1 };
+    bar.hidden = false; $('#replayBtn').classList.add('active'); pause(); pick();
+  }
+  function pick() { picking = true; toast('在圖上點一根K棒當起點（之後的K棒會先藏起來）', 5000); bar.classList.add('picking'); }
+  function rand() { const n = R().all.length; picking = false; bar.classList.remove('picking'); show(60 + Math.floor(Math.random() * Math.max(1, n - 90))); }
+  function stop(redraw = true) {
+    pause(); picking = false; bar.hidden = true; bar.classList.remove('picking'); $('#replayBtn').classList.remove('active');
+    const r = R(); state.replay = null; if (!r || !redraw) return;
+    state.bars = r.all; rerender(false); const n = state.bars.length; mainChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + rightPad() });
+  }
+  mainChart.subscribeClick((p) => {
+    if (!picking || !R() || !p.time) return;
+    // 點的時候畫面上只剩一部分K棒：用時間到完整資料裡找
+    const i = R().all.findIndex((b) => toTime(b.t) === p.time); if (i < 0) return;
+    picking = false; bar.classList.remove('picking'); show(i);
+  });
+  bar.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-rp]'); if (!b || b.tagName === 'SELECT') return;
+    ({ pick, rand, play, step: () => { pause(); step(); }, stop })[b.dataset.rp]?.();
+  });
+  bar.querySelector('[data-rp=speed]').addEventListener('change', () => { if (timer) { pause(); play(); } });
+  document.addEventListener('keydown', (e) => {
+    if (!R() || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+    if (e.key === 'ArrowRight') { pause(); step(); e.preventDefault(); }
+    else if (e.key === ' ') { play(); e.preventDefault(); }
+    else if (e.key === 'Escape' && !picking) stop();
+  });
+  return { start, stop };
+})();
+$('#replayBtn').addEventListener('click', () => (state.replay ? replay.stop() : replay.start()));
+
+/* ---------- 分享圖卡：把現在的圖表做成 1080×1350 圖片（Threads／IG 直式），在瀏覽器裡畫、不經過伺服器 ---------- */
+async function shareCard() {
+  if (!state.bars?.length) { toast('圖表還沒載入'); return; }
+  const W = 1080, H = 1350, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d'), light = document.body.classList.contains('light');
+  const bg = light ? '#ffffff' : '#0f1219', fg = light ? '#111827' : '#e8eaef', mute = light ? '#6b7280' : '#8a90a0', font = '"Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif';
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  // 標題：名稱、代號、價格、漲跌
+  const last = state.bars[state.bars.length - 1], q = state.replay ? null : state.quotes[state.code];
+  const px = q?.price ?? last.c, ref = q ? q.prev : state.bars[state.bars.length - 2]?.c, d = ref ? px - ref : 0, pct = ref ? (d / ref) * 100 : 0, col = d > 0 ? UP : d < 0 ? DOWN : mute;
+  const dp = isFut(state.code) ? 0 : pxDp(px);
+  g.fillStyle = mute; g.font = `500 30px ${font}`; g.fillText(showCode(state.code) + '　' + (PERIODS[state.period]?.label || '') + (state.replay ? '　（重播）' : ''), 60, 92);
+  g.fillStyle = fg; g.font = `700 64px ${font}`; g.fillText(nameOf(state.code), 60, 170);
+  g.fillStyle = col; g.font = `700 76px ${font}`; const ptxt = fmtP(px, dp); g.fillText(ptxt, 60, 268);
+  const pw = g.measureText(ptxt).width; g.font = `600 38px ${font}`; g.fillText(`${sign(d)}${fmtP(d, dp)}  (${sign(pct)}${pct.toFixed(2)}%)`, 60 + pw + 28, 262);
+  // 圖表：先把圖表區暫時放大成圖卡的比例（畫面外），主圖＋看得到的副圖，再疊上量分布和自己畫的線
+  const wrap = document.querySelector('#chartWrap'), rg = mainChart.timeScale().getVisibleLogicalRange();
+  wrap.classList.add('card-snap'); await new Promise((r) => setTimeout(r, 180)); if (rg) mainChart.timeScale().setVisibleLogicalRange(rg); await new Promise((r) => setTimeout(r, 120));
+  const shots = [mainChart.takeScreenshot()];
+  ['#paneSub1', '#paneSub2'].forEach((s, i) => { if (!document.querySelector(s).hidden) shots.push(subCharts[i].takeScreenshot()); });
+  const top = 310, boxH = 900, boxW = W - 80, tot = shots.reduce((s, c) => s + c.height, 0), k = Math.min(boxW / shots[0].width, boxH / tot);
+  let y = top; const x0 = 40 + (boxW - shots[0].width * k) / 2;
+  shots.forEach((c, i) => {
+    g.drawImage(c, x0, y, c.width * k, c.height * k);
+    if (i === 0) document.querySelectorAll('#paneMain canvas.draw-layer').forEach((lay) => g.drawImage(lay, x0, y, c.width * k, c.height * k));
+    y += c.height * k;
+  });
+  wrap.classList.remove('card-snap'); setTimeout(() => { if (rg) mainChart.timeScale().setVisibleLogicalRange(rg); }, 150);
+  // 頁尾
+  g.fillStyle = light ? '#e5e7eb' : '#262b38'; g.fillRect(60, H - 112, W - 120, 1);
+  g.fillStyle = fg; g.font = `700 32px ${font}`; g.fillText('NightMarket 夜市', 60, H - 58);
+  g.fillStyle = mute; g.font = `400 24px ${font}`;
+  const site = PUB ? location.host : 'github.com/mintguesss/NightMarket', when = new Date().toLocaleString(LANG === 'en' ? 'en-US' : 'zh-TW', { hour12: false });
+  g.textAlign = 'right'; g.fillText('免費開源看盤 · ' + site, W - 60, H - 64); g.fillText(when + '　僅供參考，非投資建議', W - 60, H - 30); g.textAlign = 'left';
+  const blob = await new Promise((r) => cv.toBlob(r, 'image/png')), url = URL.createObjectURL(blob), name = `nightmarket-${showCode(state.code)}-${Date.now()}.png`;
+  const file = new File([blob], name, { type: 'image/png' }), canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  openModal('分享圖卡', `<img src="${url}" alt="" style="width:100%;max-height:60vh;object-fit:contain;border-radius:6px;border:1px solid var(--line)"><div class="hint">1080×1350，適合 Threads、IG 直式貼文</div>`, [
+    ...(canShare ? [{ label: '分享…', cls: 'sec', act: async () => { try { await navigator.share({ files: [file], title: nameOf(state.code) }); } catch {} return false; } }] : []),
+    ...(navigator.clipboard && window.ClipboardItem ? [{ label: '複製圖片', cls: 'sec', act: async () => { try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); toast('已複製，可以直接貼上'); } catch { toast('這個瀏覽器不能複製圖片，請用下載'); } return false; } }] : []),
+    { label: '下載', cls: 'sec', act: () => { const a = document.createElement('a'); a.href = url; a.download = name; a.click(); return false; } },
+    { label: '關閉' },
+  ]);
+}
+$('#shareBtn').addEventListener('click', shareCard);
 applyPctAxis();

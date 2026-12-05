@@ -7,6 +7,7 @@
 只用 Python 標準函式庫。
 """
 import json
+import math
 import os
 import re
 import socket
@@ -296,6 +297,8 @@ def tw_quotes(codes):
         out, need = fresh()  # 排隊時別人可能已經抓好了
         if need:
             got = _tw_quotes_fetch(need)
+            if not tw_open():
+                _safe(_fix_rolled, got, None)
             now = time.time()
             for c in need:  # 查不到的代號也記下來（None），不然亂打代號的人每次都會讓伺服器去問證交所
                 _twq[c] = (now, got.get(c))
@@ -304,6 +307,48 @@ def tw_quotes(codes):
                     _twq.pop(c, None)
             out.update({c: got[c] for c in need if got.get(c) is not None})
     return out
+
+
+def _last_session():
+    """證交所／櫃買每天收盤後公布的全市場收盤價與漲跌（伺服器本來就有快取，跟選股快照共用）"""
+    def load():
+        out = {}
+        for r in _open_data("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", 1800) or []:
+            out[str(r.get("Code", "")).strip()] = (_num(r.get("ClosingPrice")), _num(r.get("Change")), (_num(r.get("TradeVolume")) or 0) / 1000)
+        for r in _open_data("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", 1800) or []:
+            out[str(r.get("SecuritiesCompanyCode", "")).strip()] = (_num(r.get("Close")), _num(str(r.get("Change") or "").strip()), (_num(r.get("TradingShares")) or 0) / 1000)
+        return out
+    return cached("twlast", 1800, load)
+
+
+def _fix_rolled(qs):
+    """週末、假日、開盤前：證交所即時報價已經換成「新的一天」，昨收＝最後收盤價、沒有成交，漲跌全變 0。
+    這時改用最近一個交易日的漲跌（個股用收盤公告，指數用日 K），畫面才跟看盤軟體一樣顯示上個交易日的漲跌。"""
+    last = None
+    for c, q in qs.items():
+        if not q or q.get("source") == "yahoo" or q.get("price") is None:
+            continue
+        if c == "o00":  # 櫃買指數 Yahoo 沒有，用櫃買中心公布的每日收盤；即時報價日期比公告新、價格又差不多＝已換日
+            rows = _open_data("https://www.tpex.org.tw/openapi/v1/tpex_index", 1800) or []
+            r = max(rows, key=lambda x: str(x.get("Date", "")), default=None)
+            px, chg = (_num(r.get("Close")), _num(r.get("Change"))) if r else (None, None)
+            if px is not None and chg is not None and str(q.get("date") or "") > str(r.get("Date")) and abs(px - q["price"]) < 0.5:
+                q["price"], q["prev"] = px, round(px - chg, 2)
+            continue
+        if c == "t00":  # 指數換日後昨收會有一點小誤差，所以看「今天成交金額是 0」
+            if q.get("amount"):
+                continue
+            bars = (kline(c, "1d", "1mo") or {}).get("bars") or []
+            if len(bars) >= 2 and abs(bars[-1]["c"] - q["price"]) < 0.5:
+                q["prev"] = bars[-2]["c"]
+            continue
+        if q.get("volume") or q.get("open") is not None or q.get("prev") != q.get("price"):
+            continue
+        last = last if last is not None else _last_session()
+        px, chg, vol = last.get(c) or (None, None, None)
+        if px is not None and chg is not None and abs(px - q["price"]) < 1e-6:
+            q["prev"] = round(px - chg, 4)
+            q["volume"] = vol
 
 
 def _tw_quotes_fetch(codes):
@@ -2486,12 +2531,62 @@ def sentiment(hy):
         if i >= 20:
             comp["safe"][i] = sc[i] / sc[i - 20] - tc[i] / tc[i - 20]
         comp["junk"][i] = hv[i]
-    inv = {"vix", "junk"}
+    return _senti_result(dates, comp, {"vix", "junk"})
+
+
+def sentiment_tw():
+    """自算的台股市場情緒（0～100），跟美股版同樣做法：各指標跟過去一年比的百分位再平均。
+    股市動能（加權指數距 125 日線）、波動（20 日實際波動度，越高越恐慌）、
+    資金流向（美元兌台幣 20 日變化，台幣貶值＝資金流出、越恐慌）、位置（在 52 週高低區間的哪裡）。"""
+    day = lambda b: datetime.fromtimestamp(b["t"] + 8 * 3600, timezone.utc).strftime("%Y-%m-%d")
+    idx, fx = _daily("t00", 3), _daily("FX.USDTWD", 3)
+    F = {day(b): b["c"] for b in fx}
+    rows, last_fx = [], None
+    for b in idx:  # 匯率缺的日子沿用前一天
+        last_fx = F.get(day(b), last_fx)
+        if last_fx:
+            rows.append((day(b), b["c"], last_fx))
+    if len(rows) < 300:
+        return None
+    dates, c, f = [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows]
+    n = len(dates)
+    comp = {k: [None] * n for k in ("tmom", "tvol", "fx", "pos")}
+    for i in range(n):
+        if i >= 124:
+            comp["tmom"][i] = c[i] / (sum(c[i - 124:i + 1]) / 125) - 1
+        if i >= 20:
+            r = [math.log(c[j] / c[j - 1]) for j in range(i - 19, i + 1)]
+            m = sum(r) / 20
+            comp["tvol"][i] = math.sqrt(sum((x - m) ** 2 for x in r) / 19 * 252)
+            comp["fx"][i] = f[i] / f[i - 20] - 1
+        if i >= 251:
+            hi, lo = max(c[i - 251:i + 1]), min(c[i - 251:i + 1])
+            comp["pos"][i] = (c[i] - lo) / (hi - lo) if hi > lo else 0.5
+    return _senti_result(dates, comp, {"tvol", "fx"}, raw={"pos"})
+
+
+def sentiment_crypto():
+    """加密貨幣恐懼貪婪指數：直接用 alternative.me 公開的官方數字（波動、交易量、社群、比特幣市占、搜尋趨勢）"""
+    d = fetch_json("https://api.alternative.me/fng/?limit=400", timeout=15)
+    rows = sorted(((int(x["timestamp"]), float(x["value"])) for x in d.get("data") or []), key=lambda r: r[0])
+    if not rows:
+        return None
+    full = [(datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d"), v) for t, v in rows]
+    hist = full[-260:]
+    back = lambda k: full[-1 - k][1] if len(full) > k else None  # 每天一筆（含週末）
+    return {"score": hist[-1][1], "date": hist[-1][0], "parts": [], "w1": back(7), "m1": back(30), "y1": back(365),
+            "hist": [v for _, v in hist], "hist_dates": [hist[0][0], hist[-1][0]], "source": "alternative.me"}
+
+
+def _senti_result(dates, comp, inv, raw=()):
+    n = len(dates)
 
     def score(k, i):
         xs = comp[k]
         if xs[i] is None:
             return None
+        if k in raw:  # 本身就是 0～1 的位置，不再換算百分位
+            return round(xs[i] * 100, 1)
         w = [x for x in xs[max(0, i - 251):i + 1] if x is not None]
         if len(w) < 60:
             return None
@@ -2533,6 +2628,7 @@ def macro_data():
         if not series:
             raise RuntimeError("FRED 暫時抓不到資料，稍後再試")
         return {"series": series, "sentiment": _safe(sentiment, got.get("BAMLH0A0HYM2") or [], None),
+                "sentiment_tw": _safe(lambda _: sentiment_tw(), None, None), "sentiment_crypto": _safe(lambda _: sentiment_crypto(), None, None),
                 "ts": int(time.time())}
     return cached("macro", 1800, load)
 
