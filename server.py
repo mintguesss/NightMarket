@@ -432,14 +432,23 @@ US_OPT_RE = re.compile(r"^([A-Z.]+)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
 def opt_quote(code):
     if code.startswith("OPT.TW:"):
         sid = code[7:]
-        rows = _txo_rows()
-        r = next((x for x in rows if x["SymbolID"] == sid), None)
-        if not r:
+        if sid.startswith("Y_"):  # Yahoo 備援時下的單：Y_WTXOF7_30600C
+            parts = sid.split("_")
+            if len(parts) != 3 or not re.fullmatch(r"\d+[CP]", parts[2]):
+                return None
+            q, strike, cp = _yopt_find(parts[1], parts[2][:-1], parts[2][-1]), int(parts[2][:-1]), "買權" if parts[2][-1] == "C" else "賣權"
+        else:
+            try:
+                r = next((x for x in _txo_rows() if x["SymbolID"] == sid), None)
+                q = _tfq(r) if r else None
+            except Exception:  # 期交所連不上：同一個合約到 Yahoo 找
+                y = _tf_to_yopt(sid)
+                q = _yopt_find(*y) if y else None
+            m = OPT_RE.match(sid)
+            strike = int(m.group(2)) if m else ""
+            cp = "買權" if m and m.group(3) <= "L" else "賣權"
+        if not q:
             return None
-        q = _tfq(r)
-        m = OPT_RE.match(sid)
-        strike = int(m.group(2)) if m else ""
-        cp = "買權" if m and m.group(3) <= "L" else "賣權"
         last = q["last"] or None
         op = taifex_open()
         return {"code": code, "name": f"台指選 {q['ename'] or ''} {strike} {cp}", "mkt": "opt", "price": last or q["ref"],
@@ -570,8 +579,9 @@ def fut_quote(code):
     return cached(f"fq:{code}:{night}", 4, load)
 
 
-def _fut_quote_yahoo(code, night):
-    c = _ytw_chart(FUT[code][1], ";type=tick", 10)
+def _ytw_fut(ysym):
+    """Yahoo 台股的期貨分時（WTX& 近月、WTX@ 次月…）整理成一筆報價"""
+    c = _ytw_chart(ysym, ";type=tick", 10)
     m = c.get("meta") or {}
     q = c["indicators"]["quote"][0]
     bars = [b for b in zip(c.get("timestamp") or [], q.get("open") or [], q.get("high") or [], q.get("low") or [],
@@ -590,13 +600,56 @@ def _fut_quote_yahoo(code, night):
     cur = [b for b in bars if b[0] >= _fut_sess_start(bars[-1][0] - 60)] if bars else []  # 減 60 秒：05:00 那根算夜盤
     hi = [b[2] if b[2] is not None else b[4] for b in cur]  # 分時資料常常只有收盤價
     lo = [b[3] if b[3] is not None else b[4] for b in cur]
-    return {"code": code, "name": FUT[code][2], "contract": m.get("name"), "mkt": "fut", "price": price,
-            "prev": m.get("previousClose") or m.get("chartPreviousClose"), "open": (cur[0][1] or cur[0][4]) if cur else None,
+    prev = m.get("previousClose") or m.get("chartPreviousClose")
+    return {"contract": m.get("name"), "price": price, "prev": prev, "open": (cur[0][1] or cur[0][4]) if cur else None,
             "high": max(hi) if hi else None, "low": min(lo) if lo else None, "volume": sum(b[5] or 0 for b in cur) or None,
-            "oi": None, "bid": None, "ask": None, "ts": ts, "tday": tday,
-            "time": datetime.fromtimestamp(ts, TW).strftime("%H:%M:%S") if ts else "", "date": datetime.fromtimestamp(ts, TW).strftime("%Y%m%d") if ts else None,
-            "session": "NIGHT" if night else "DAY",
-            "isOpen": fut_session() is not None, "currency": "TWD", "spot": None, "basis": None, "src": "yahoo"}
+            "ts": ts, "tday": tday}
+
+
+def _twii():
+    """加權指數（證交所）：算正逆價差用；夜盤時是當天收盤"""
+    return _safe(lambda _: (tw_quotes(["t00"]).get("t00") or {}).get("price"), None, None)
+
+
+def _fut_quote_yahoo(code, night):
+    y = _ytw_fut(FUT[code][1])
+    if not y:
+        return None
+    ts, spot = y["ts"], _twii()
+    return {"code": code, "name": FUT[code][2], "contract": y["contract"], "mkt": "fut", "price": y["price"], "prev": y["prev"],
+            "open": y["open"], "high": y["high"], "low": y["low"], "volume": y["volume"], "oi": None, "bid": None, "ask": None,
+            "ts": ts, "tday": y["tday"], "time": datetime.fromtimestamp(ts, TW).strftime("%H:%M:%S") if ts else "",
+            "date": datetime.fromtimestamp(ts, TW).strftime("%Y%m%d") if ts else None, "session": "NIGHT" if night else "DAY",
+            "isOpen": fut_session() is not None, "currency": "TWD", "spot": spot,
+            "basis": round(y["price"] - spot, 2) if spot else None, "src": "yahoo"}
+
+
+def _fut_month(k=0, now=None):
+    """近月（k=0）、次月（k=1）合約的年、月：每月第三個週三 13:30 結算，之後換下個月"""
+    n = now or datetime.now(TW)
+    first = datetime(n.year, n.month, 1, tzinfo=TW)
+    wed3 = 1 + (2 - first.weekday()) % 7 + 14
+    mo = n.month + k + (1 if (n.day, n.hour * 60 + n.minute) > (wed3, 13 * 60 + 30) else 0)
+    return n.year + (mo - 1) // 12, (mo - 1) % 12 + 1
+
+
+def _tw_futures_yahoo():
+    """期交所連不上時的期貨列表（台指、小台、微台的近月和次月），格式跟期交所的一樣"""
+    out = []
+    for cid, (ych, base) in (("TXF", ("WTX", "台指期")), ("MXF", ("WMT", "小台指")), ("TMF", ("WTM", "微台指"))):
+        for k, mark in ((0, "&"), (1, "@")):
+            y = _safe(_ytw_fut, ych + mark, None)
+            if not y:
+                continue
+            yr, mo = _fut_month(k)
+            chg = round(y["price"] - y["prev"], 2) if y["prev"] else None
+            ts = y["ts"]
+            out.append({"id": f"{cid}{chr(64 + mo)}{yr % 10}-F", "name": f"{base}{yr % 100:02d}{mo:02d}", "ename": f"{cid}{mo:02d}",
+                        "last": y["price"], "ref": y["prev"], "chg": chg, "pct": round(chg / y["prev"] * 100, 2) if chg is not None else None,
+                        "open": y["open"], "high": y["high"], "low": y["low"], "vol": y["volume"], "oi": None, "bid": None, "ask": None,
+                        "time": datetime.fromtimestamp(ts, TW).strftime("%H%M%S") if ts else "", "date": datetime.fromtimestamp(ts, TW).strftime("%Y%m%d") if ts else "",
+                        "product": cid, "src": "yahoo"})
+    return out
 
 
 def _ytw_chart(sym, extra, ttl):
@@ -1312,7 +1365,7 @@ def tw_futures():
                 out += [dict(_tfq(r), product=cid) for r in taifex_post(_tf_body("F", cid))]
             except Exception as e:
                 print("TAIFEX fut error:", e, file=sys.stderr)
-        return out
+        return out or _tw_futures_yahoo()
     return cached("twfut", 5, load)
 
 
@@ -1324,8 +1377,110 @@ def _txo_rows():
     return cached("txo", 15 if fut_session() else 300, lambda: taifex_post(_tf_body("O", "TXO")))
 
 
+YOPT_SID_RE = re.compile(r"^W[A-Z0-9]{3}[A-Z]\d$")  # Yahoo 的選擇權系列代號，例如 WTXOF7（台指 2027/01 月選）
+FUT_MON = "FGHJKMNQUVXZ"  # 期貨月份代碼 1～12 月
+
+
+def _yopt_sectors():
+    """台指選擇權有哪些到期系列（Yahoo 股市選擇權頁裡附的清單，一小時更新一次）"""
+    def load():
+        html = fetch("https://tw.stock.yahoo.com/future/options.html", timeout=15)
+        i = html.index('"sectorsObject":{"TXO":') + len('"sectorsObject":{"TXO":')
+        arr, _ = json.JSONDecoder().raw_decode(html, i)
+        return [x for x in arr if YOPT_SID_RE.match(x.get("id", ""))]
+    return cached("yopt:sectors", 3600, load)
+
+
+def _yopt_rows(sid):
+    """一個到期系列的全部履約價（分頁抓）"""
+    if not YOPT_SID_RE.match(sid):
+        raise ValueError("選擇權系列代號不對")
+
+    def load():
+        out = []
+        for off in range(0, 1400, 70):
+            d = fetch_json("https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.futureOptionsClassQuotes;"
+                           f"exchange=TOE;limit=70;offset={off};sectorId={sid}?returnMeta=true", timeout=15)
+            lst = (d.get("data") or {}).get("list") or []
+            out += lst
+            if len(lst) < 35:  # 每頁 35 個履約價（買權＋賣權共 70 個合約），offset 以合約數算
+                break
+        return out
+    return cached("yopt:" + sid, 15 if fut_session() else 300, load)
+
+
+def _yv(x):
+    v = x.get("raw") if isinstance(x, dict) else x
+    try:
+        return float(str(v).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _yopt_q(sid, strike, side, x, name):
+    last, ref, chg = _yv(x.get("price")), _yv(x.get("previousClose")), _yv(x.get("change"))
+    t = d = ""
+    if x.get("refreshedTs") not in (None, "", "-"):
+        try:
+            dt = datetime.strptime(x["refreshedTs"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone(TW)
+            t, d = dt.strftime("%H%M%S"), dt.strftime("%Y%m%d")
+        except ValueError:
+            pass
+    return {"id": f"Y_{sid}_{strike}{'C' if side == 'CALL' else 'P'}", "name": name, "ename": name, "last": last, "ref": ref, "chg": chg,
+            "pct": round(chg / ref * 100, 2) if chg is not None and ref else None, "open": None, "high": None, "low": None,
+            "vol": _yv(x.get("volume")), "oi": _yv(x.get("openInterest")), "bid": _yv(x.get("bid")), "ask": _yv(x.get("ask")),
+            "time": t, "date": d, "strike": float(strike)}
+
+
+def _tf_to_yopt(sid):
+    """期交所的選擇權代號（TXO41000L6-O）換成 Yahoo 的（WTXOZ6、41000、C）"""
+    m = OPT_RE.match(sid)
+    if not m:
+        return None
+    prefix, strike, letter, yd = m.groups()
+    month = (ord(letter) - ord("A")) % 12 + 1
+    return f"W{prefix}{FUT_MON[month - 1]}{yd}", strike, "C" if letter <= "L" else "P"
+
+
+def _yopt_find(sid, strike, cp):
+    sec = next((x for x in _safe(lambda _: _yopt_sectors(), None, []) if x["id"] == sid), None)
+    r = next((x for x in _yopt_rows(sid) if str(x.get("strikePrice")) == str(strike)), None)
+    x = r and r.get("CALL" if cp == "C" else "PUT")
+    if not x:
+        return None
+    return _yopt_q(sid, strike, "CALL" if cp == "C" else "PUT", x, (sec or {}).get("name") or sid)
+
+
+def _tw_options_yahoo(expiry=None):
+    now = time.time()
+    secs = sorted((x for x in _yopt_sectors() if (x.get("expiryTime") or 0) > now - 3600), key=lambda x: x["expiryTime"])
+    base = {"underlying": "TXO", "name": "台指選擇權", "spot": _twii(), "currency": "TWD", "source": "Yahoo 股市（期交所連不上時的備援）"}
+    if not secs:
+        return {**base, "expiries": [], "rows": []}
+    cur = next((x for x in secs if x["id"] == expiry), secs[0])
+    rows = {}
+    for r in _yopt_rows(cur["id"]):
+        k = r.get("strikePrice")
+        if not k:
+            continue
+        row = rows.setdefault(float(k), {"strike": float(k)})
+        for side in ("CALL", "PUT"):
+            if r.get(side):
+                row["call" if side == "CALL" else "put"] = _yopt_q(cur["id"], k, side, r[side], cur.get("name"))
+
+    def lab(x):
+        d = datetime.fromtimestamp(x["expiryTime"], TW)
+        return f"{x.get('name')}（{'月選' if x.get('parentId') == 'TXO' else '週選'} {d.month}/{d.day} 結算）"
+    return {**base, "expiries": [{"id": x["id"], "label": lab(x)} for x in secs], "expiry": cur["id"],
+            "rows": sorted(rows.values(), key=lambda r: r["strike"])}
+
+
 def tw_options(expiry=None):
-    rows = _txo_rows()
+    try:
+        rows = _txo_rows()
+    except Exception as e:  # 期交所連不上：改用 Yahoo 股市
+        print("TAIFEX options fallback:", e, file=sys.stderr)
+        return _tw_options_yahoo(expiry if expiry and YOPT_SID_RE.match(expiry) else None)
     spot = None
     series = {}
     for r in rows:
@@ -3744,6 +3899,8 @@ class PublicHandler(Handler):
             return "搜尋字太長"
         if path == "/api/inst" and not q.get("days", "10").isdigit():
             return "天數格式不對"
+        if path == "/api/options" and (not PUB_CODE_RE.match(q.get("u", "TXO")) or len(q.get("exp", "")) > 40):
+            return "選擇權參數不對"
         return None
 
     def _authorized(self):

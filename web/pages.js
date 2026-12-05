@@ -102,7 +102,7 @@ PAGES.options = {
     const d = optState.data, tw = state.mkt === 'tw'; if (!d) return;
     $('#optExp').innerHTML = d.expiries.map((x) => `<option value="${esc(x.id)}" ${x.id === d.expiry ? 'selected' : ''}>${esc(x.label)}</option>`).join('');
     const spot = d.spot, futs = tw ? (state.futures || []).filter((r) => /^TXF[A-L]\d-F$/.test(r.id)).slice(0, 2) : [];
-    $('#optHead').innerHTML = `<span>${esc(d.name)}　標的 <b class="num">${fmtP(spot)}</b></span>` + futs.map((f) => `<span>${esc(f.name)} <b class="num ${cls(f.chg)}">${fmtP(f.last, 0)}</b> <span class="num ${cls(f.chg)}">${sign(f.chg)}${fmtP(f.chg, 0)} (${sign(f.pct)}${fmtP(f.pct)}%)</span></span>`).join('') + `<span class="muted small">${tw ? '資料：期交所 MIS（盤中即時）' : '資料：Yahoo Finance（可能延遲 15 分鐘）'}</span>`;
+    $('#optHead').innerHTML = `<span>${esc(d.name)}　標的 <b class="num">${fmtP(spot)}</b></span>` + futs.map((f) => `<span>${esc(f.name)} <b class="num ${cls(f.chg)}">${fmtP(f.last, 0)}</b> <span class="num ${cls(f.chg)}">${sign(f.chg)}${fmtP(f.chg, 0)} (${sign(f.pct)}${fmtP(f.pct)}%)</span></span>`).join('') + `<span class="muted small">${tw ? (d.source ? '資料：' + esc(d.source) : '資料：期交所 MIS（盤中即時）') : '資料：Yahoo Finance（可能延遲 15 分鐘）'}</span>`;
     let rows = d.rows; const range = +$('#optRange').value;
     const atmI = rows.reduce((bi, r, i) => (Math.abs(r.strike - spot) < Math.abs(rows[bi].strike - spot) ? i : bi), 0);
     if (range && rows.length) rows = rows.slice(Math.max(0, atmI - range), atmI + range + 1);
@@ -112,7 +112,7 @@ PAGES.options = {
     const cells = (x, side) => {
       if (!x || !x.id) return '<td></td>'.repeat(tw ? 6 : 7);
       const chg = x.chg ?? (x.last && x.ref ? x.last - x.ref : null);
-      const oc = (tw ? 'OPT.TW:' : 'OPT.US:') + x.id, lbl = `${tw ? '台指選 ' + (d.expiry || '') : d.underlying.replace('US.', '') + ' ' + ($('#optExp').selectedOptions[0]?.text || '')} ${fmtP(r_strike, tw ? 0 : 2)} ${side === 'call' ? (tw ? '買權' : 'Call') : (tw ? '賣權' : 'Put')}`;
+      const oc = (tw ? 'OPT.TW:' : 'OPT.US:') + x.id, lbl = `${tw ? '台指選 ' + (d.source ? (d.expiries.find((e) => e.id === d.expiry)?.label || '').split('（')[0] : d.expiry || '') : d.underlying.replace('US.', '') + ' ' + ($('#optExp').selectedOptions[0]?.text || '')} ${fmtP(r_strike, tw ? 0 : 2)} ${side === 'call' ? (tw ? '買權' : 'Call') : (tw ? '賣權' : 'Put')}`;
       const clk = (px, sd) => `data-oc="${esc(oc)}" data-ol="${esc(lbl)}" data-os="${sd}" data-op="${px ?? ''}" data-bid="${x.bid ?? ''}" data-ask="${x.ask ?? ''}"`;
       const arr = [`<td class="num">${f(x.oi, 0)}</td>`, `<td class="num">${f(x.vol, 0)}</td>`, ...(tw ? [] : [`<td class="num">${x.iv != null ? (x.iv * 100).toFixed(1) + '%' : '-'}</td>`]),
         `<td class="num ${cls(chg)}">${chg ? sign(chg) + fmtP(chg) : '<span class="muted">-</span>'}</td>`, `<td class="num ${cls(chg)} oc" ${clk(x.ask || x.last, 'buy')}><b>${f(x.last || null)}</b></td>`, `<td class="num up oc" ${clk(x.bid, 'sell')} title="以買價賣出">${f(x.bid)}</td>`, `<td class="num down oc" ${clk(x.ask, 'buy')} title="以賣價買進">${f(x.ask)}</td>`];

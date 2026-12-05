@@ -149,7 +149,7 @@
     };
     $('#spOptBody').innerHTML = `<table class="tbl otbl sotbl"><thead><tr><th colspan="2" class="c cs">買權</th><th class="c">履約價</th><th colspan="2" class="c ps">賣權</th></tr></thead><tbody>
       ${view.map((r) => `<tr class="${rows[atmI].strike === r.strike ? 'atm' : ''}">${cell(r.call, r, 'call')}<td class="k num">${fmtP(r.strike, dp)}</td>${cell(r.put, r, 'put')}</tr>`).join('')}</tbody></table>
-      <div class="hint" style="padding:8px 12px">${tw ? '台指選擇權（期交所 MIS 即時）' : 'Yahoo Finance，可能延遲 15 分鐘'}。點成交價可模擬下單。</div>`;
+      <div class="hint" style="padding:8px 12px">${tw ? (d.source ? '台指選擇權（' + esc(d.source) + '）' : '台指選擇權（期交所 MIS 即時）') : 'Yahoo Finance，可能延遲 15 分鐘'}。點成交價可模擬下單。</div>`;
     if (scroll) setTimeout(() => $('#spOptBody tr.atm')?.scrollIntoView({ block: 'center' }), 30);
   }
   $('#spOptExp').addEventListener('change', (e) => { if (opt.und) { opt.exp[opt.und] = e.target.value; $('#spOptBody').innerHTML = '<div class="empty">載入期權報價…</div>'; loadOpt(true); } });
