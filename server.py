@@ -33,6 +33,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 import base64
 import hmac
+import io
 
 PORT = int(os.environ.get("PORT", "8765"))
 HOST = os.environ.get("HOST", "127.0.0.1")          # 0.0.0.0 = 讓同網路的手機連得到
@@ -47,7 +48,17 @@ PAPER_AI_FILE = os.path.join(DATA_DIR, "paper_ai.json")  # AI 長線倉，跟使
 PAPER_AI_S_FILE = os.path.join(DATA_DIR, "paper_ai_s.json")  # AI 短線倉
 TW = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
-POOL = ThreadPoolExecutor(12)
+POOL = ThreadPoolExecutor(24, thread_name_prefix="nm-pool")        # 即時報價、走勢圖等短工作
+HEAVY = ThreadPoolExecutor(8, thread_name_prefix="nm-heavy")       # 回測、選股抓多年歷史 K 線，不跟報價搶
+
+
+def pmap(fn, items, pool=None):
+    """平行執行；如果自己已經在池子的執行緒裡，就直接依序執行。
+    池子裡的工作再把工作丟回池子並等待，池子滿的時候會互等、整個卡死（百人壓力測試踩到過）。"""
+    items = list(items)
+    if len(items) <= 1 or threading.current_thread().name.startswith(("nm-pool", "nm-heavy")):
+        return [fn(x) for x in items]
+    return list((pool or POOL).map(fn, items))
 
 # 證交所/櫃買的憑證缺少 Subject Key Identifier，Python 3.13+ 的嚴格模式會拒絕。
 # 仍然完整驗證憑證，只關閉 X509 嚴格檢查。
@@ -57,6 +68,12 @@ if hasattr(ssl, "VERIFY_X509_STRICT"):
 
 _cache = {}
 _cache_lock = threading.Lock()
+CACHE_MAX = 6000
+
+
+_inflight = {}  # 正在抓的快取鍵 -> Event
+_cache_fail = {}  # 剛失敗的快取鍵 -> (時間, 錯誤)
+FAIL_TTL, STALE_MAX = 5, 600
 
 
 def cached(key, ttl, fn):
@@ -65,9 +82,49 @@ def cached(key, ttl, fn):
         hit = _cache.get(key)
         if hit and now - hit[0] < ttl:
             return hit[1]
-    val = fn()
+        f = _cache_fail.get(key)
+        if f and now - f[0] < FAIL_TTL:  # 上游剛失敗（例如被限流）：幾秒內不再打，給舊資料或直接回錯
+            if hit and now - hit[0] < STALE_MAX:
+                return hit[1]
+            raise f[1]
+        ev = _inflight.get(key)
+        mine = ev is None
+        if mine:
+            ev = _inflight[key] = threading.Event()
+    if not mine:  # 別人正在抓同一個：等他抓完直接用（一百個人同時要同一檔，只向上游抓一次）
+        ev.wait(30)
+        with _cache_lock:
+            hit, f = _cache.get(key), _cache_fail.get(key)
+        if hit and hit[1] is not None and hit[0] >= now - 1:
+            return hit[1]
+        if f and f[0] >= now - 1:  # 他失敗了：不要每個人再各打一次上游
+            if hit and now - hit[0] < STALE_MAX:
+                return hit[1]
+            raise f[1]
+        return fn()
+    try:
+        val = fn()
+    except Exception as e:
+        with _cache_lock:
+            _cache_fail[key] = (time.time(), e)
+            hit = _cache.get(key)
+        if hit and now - hit[0] < STALE_MAX:
+            return hit[1]
+        raise
+    finally:
+        with _cache_lock:
+            _inflight.pop(key, None)
+        ev.set()
     with _cache_lock:
         _cache[key] = (now, val)
+        _cache_fail.pop(key, None)
+        if len(_cache) > CACHE_MAX:  # 不要無限長大（公開版每個人查的代號都不一樣）：先丟 6 小時前的，還太多就丟最舊的一半
+            for k in [k for k, v in _cache.items() if now - v[0] > 6 * 3600]:
+                _cache.pop(k, None)
+            if len(_cache) > CACHE_MAX:
+                for k, _ in sorted(_cache.items(), key=lambda kv: kv[1][0])[:len(_cache) // 2]:
+                    _cache.pop(k, None)
+            _cache_fail.clear()
     return val
 
 
@@ -221,7 +278,35 @@ _mis_down_until = 0.0
 _mis_fails = [0]
 
 
+_twq = {}                     # 代號 -> (時間, 報價)
+_twq_lock = threading.Lock()  # 同一時間只有一個請求去抓證交所（MIS 本來就要排隊），其他人等完直接用快取
+
+
 def tw_quotes(codes):
+    """台股報價：開盤時每檔快取 3 秒、收盤後 30 秒。百人同時看盤，對證交所的請求數跟一個人差不多。"""
+    ttl = 3 if tw_open() else 30
+    def fresh():
+        now = time.time()
+        hit = {c: _twq[c][1] for c in codes if c in _twq and now - _twq[c][0] < ttl}
+        return {c: q for c, q in hit.items() if q is not None}, [c for c in dict.fromkeys(codes) if c not in hit]
+    out, need = fresh()
+    if not need:
+        return out
+    with _twq_lock:
+        out, need = fresh()  # 排隊時別人可能已經抓好了
+        if need:
+            got = _tw_quotes_fetch(need)
+            now = time.time()
+            for c in need:  # 查不到的代號也記下來（None），不然亂打代號的人每次都會讓伺服器去問證交所
+                _twq[c] = (now, got.get(c))
+            if len(_twq) > 5000:
+                for c in [c for c, v in _twq.items() if now - v[0] > 600]:
+                    _twq.pop(c, None)
+            out.update({c: got[c] for c in need if got.get(c) is not None})
+    return out
+
+
+def _tw_quotes_fetch(codes):
     global _mis_down_until
     chans = []
     for c in codes:
@@ -236,7 +321,7 @@ def tw_quotes(codes):
     if time.time() > _mis_down_until:
         parts = [chans[i:i + 80] for i in range(0, len(chans), 80)]
         failed = False
-        for res in POOL.map(lambda p: _safe(mis_batch, p, None), parts):
+        for res in pmap(lambda p: _safe(mis_batch, p, None), parts):
             if res is None:
                 failed = True
                 continue
@@ -251,7 +336,7 @@ def tw_quotes(codes):
         else:
             _mis_fails[0] = 0
     missing = [c for c in codes if c not in out and c != "o00"]
-    for q in POOL.map(lambda c: _safe(yahoo_quote, c, None), missing):
+    for q in pmap(lambda c: _safe(yahoo_quote, c, None), missing):
         if q:
             info = stock_list().get(q["code"]) or {}
             q.update(mkt=info.get("mkt", "tse"), name=info.get("name", q["name"]), isOpen=tw_open(), source="yahoo")
@@ -329,7 +414,10 @@ def yahoo_quote(code):
             "ext": ext, "session": sess, "tradable": sess in ("REGULAR", "PRE", "POST"), "tradePrice": trade_px,
             "preStart": pre.get("start"), "postEnd": post.get("end"),
         }
-    return cached("yq:" + sym, 1.5, load)
+    old = _cache.get("yq:" + sym)  # 休市時報價不會變：放久一點，少打 Yahoo
+    if old and old[1] and old[1].get("session") == "CLOSED" and time.time() - old[0] < 30:
+        return old[1]
+    return cached("yq:" + sym, 4, load)
 
 
 def taifex_open(now=None):
@@ -344,7 +432,7 @@ US_OPT_RE = re.compile(r"^([A-Z.]+)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
 def opt_quote(code):
     if code.startswith("OPT.TW:"):
         sid = code[7:]
-        rows = cached("txo", 8, lambda: taifex_post(_tf_body("O", "TXO")))
+        rows = _txo_rows()
         r = next((x for x in rows if x["SymbolID"] == sid), None)
         if not r:
             return None
@@ -384,13 +472,13 @@ def quotes(codes):
     tw = [c for c in codes if is_tw(c)]
     other = [c for c in codes if not is_tw(c)]
     out = tw_quotes(tw) if tw else {}
-    for q in POOL.map(lambda c: _safe(fut_quote, c, None), futs):
+    for q in pmap(lambda c: _safe(fut_quote, c, None), futs):
         if q:
             out[q["code"]] = q
-    for q in POOL.map(lambda c: _safe(opt_quote, c, None), opts):
+    for q in pmap(lambda c: _safe(opt_quote, c, None), opts):
         if q:
             out[q["code"]] = q
-    for q in POOL.map(lambda c: _safe(yahoo_quote, c, None), other):
+    for q in pmap(lambda c: _safe(yahoo_quote, c, None), other):
         if q:
             out[q["code"]] = q
     night = [c for c, q in out.items() if q.get("session") == "OVERNIGHT" and c.startswith("US.") and "^" not in c]
@@ -448,6 +536,13 @@ def fut_quote(code):
     night = not (n.weekday() < 5 and FUT_DAY[0] <= m < FUT_NIGHT[0])  # 平日 08:45–15:00 看日盤，其餘看夜盤
 
     def load():
+        try:
+            return load_tf()
+        except Exception as e:  # 期交所連不上：改用 Yahoo 台股的期貨分時（沒有五檔、未平倉和基差）
+            print("TAIFEX fut quote fallback:", e, file=sys.stderr)
+            return _fut_quote_yahoo(code, night)
+
+    def load_tf():
         rows = taifex_post({**_tf_body("F", cid), "MarketType": "1" if night else "0"})
         pat = re.compile("^" + cid + r"[A-L]\d-" + ("M" if night else "F") + "$")
         r = next((x for x in rows if pat.match(x["SymbolID"])), None)
@@ -455,7 +550,10 @@ def fut_quote(code):
             return None
         q = _tfq(r)
         # 現貨（加權指數）：期交所有給就用，夜盤沒有時用證交所的加權指數（夜盤時是當天收盤）
-        spot = next((_num(x.get("CLastPrice")) for x in rows if x["SymbolID"] == cid + "-S"), None) or (_safe(quotes, ["t00"], {}).get("t00") or {}).get("price")
+        spot = next((_num(x.get("CLastPrice")) for x in rows if x["SymbolID"] == cid + "-S"), None)
+        if spot is None:
+            day = _safe(lambda _: cached(f"tfday:{cid}", 60, lambda: taifex_post({**_tf_body("F", cid), "MarketType": "0"})), None, [])
+            spot = next((_num(x.get("CLastPrice")) for x in day or [] if x["SymbolID"] == cid + "-S"), None)
         ts = int(time.time())
         if q["date"] and q["time"] and len(q["time"]) >= 4:
             t = q["time"].zfill(6)
@@ -470,6 +568,35 @@ def fut_quote(code):
                 "session": "NIGHT" if night else "DAY", "isOpen": fut_session() is not None, "currency": "TWD",
                 "spot": spot, "basis": round((q["last"] or q["ref"]) - spot, 2) if spot and (q["last"] or q["ref"]) else None}
     return cached(f"fq:{code}:{night}", 4, load)
+
+
+def _fut_quote_yahoo(code, night):
+    c = _ytw_chart(FUT[code][1], ";type=tick", 10)
+    m = c.get("meta") or {}
+    q = c["indicators"]["quote"][0]
+    bars = [b for b in zip(c.get("timestamp") or [], q.get("open") or [], q.get("high") or [], q.get("low") or [],
+                           q.get("close") or [], q.get("volume") or []) if b[4] is not None]
+    price = m.get("regularMarketPrice")
+    if price is None:
+        return None
+    # Yahoo 把夜盤標成下一個交易日的日期（週五夜盤顯示成週一）：日期就是交易日，時間往回推到真正成交的那天
+    ts = tday = None
+    if bars:
+        d = datetime.fromtimestamp(bars[-1][0], TW).date()
+        tday = int(datetime(d.year, d.month, d.day, 1, tzinfo=TW).timestamp())
+        ts = bars[-1][0]
+        while ts > time.time() + 300:
+            ts -= 86400
+    cur = [b for b in bars if b[0] >= _fut_sess_start(bars[-1][0] - 60)] if bars else []  # 減 60 秒：05:00 那根算夜盤
+    hi = [b[2] if b[2] is not None else b[4] for b in cur]  # 分時資料常常只有收盤價
+    lo = [b[3] if b[3] is not None else b[4] for b in cur]
+    return {"code": code, "name": FUT[code][2], "contract": m.get("name"), "mkt": "fut", "price": price,
+            "prev": m.get("previousClose") or m.get("chartPreviousClose"), "open": (cur[0][1] or cur[0][4]) if cur else None,
+            "high": max(hi) if hi else None, "low": min(lo) if lo else None, "volume": sum(b[5] or 0 for b in cur) or None,
+            "oi": None, "bid": None, "ask": None, "ts": ts, "tday": tday,
+            "time": datetime.fromtimestamp(ts, TW).strftime("%H:%M:%S") if ts else "", "date": datetime.fromtimestamp(ts, TW).strftime("%Y%m%d") if ts else None,
+            "session": "NIGHT" if night else "DAY",
+            "isOpen": fut_session() is not None, "currency": "TWD", "spot": None, "basis": None, "src": "yahoo"}
 
 
 def _ytw_chart(sym, extra, ttl):
@@ -662,18 +789,53 @@ def sparks(codes):
     def one(part):
         url = ("https://query1.finance.yahoo.com/v8/finance/spark?range=1d&interval=5m&symbols="
                + urllib.parse.quote(",".join(part), safe=",.^="))
-        return cached("spark:" + ",".join(part), 60, lambda: fetch_json(url))
+        return fetch_json(url)
     tw = [s for s in keys if is_tw(syms[s])]
     us = [s for s in keys if not is_tw(syms[s])]
-    for d in POOL.map(lambda p: _safe(one, p, {}), [us[i:i + 20] for i in range(0, len(us), 20)]):
+    for d in [_per_symbol("spk", us, 60, one)]:
         for s, v in d.items():
             pts = [(t, c) for t, c in zip(v.get("timestamp") or [], v.get("close") or []) if c is not None]
             out[syms.get(s, s)] = {"t": [p[0] for p in pts], "c": [p[1] for p in pts], "prev": v.get("chartPreviousClose"),
                                    "start": v.get("start"), "end": v.get("end")}
     # 台股改用奇摩即時 1 分鐘走勢（國際版 5 分 K 延遲又常缺資料），一次可查多檔，取每 3 分鐘一點
-    for part in POOL.map(lambda p: _safe(tw_spark_batch, p, {}), [tw[i:i + 20] for i in range(0, len(tw), 20)]):
-        for s, v in part.items():
-            out[syms.get(s, s)] = v
+    for s, v in _per_symbol("tspk", tw, 60, tw_spark_batch).items():
+        out[syms.get(s, s)] = v
+    return out
+
+
+_ps_lock = threading.Lock()
+
+
+def _per_symbol(tag, syms, ttl, fetch_batch, size=20):
+    """一次可以查多檔的 API（走勢圖）：每個代號各自快取，只抓還沒有或過期的，每 size 檔一批。"""
+    now, out, need = time.time(), {}, []
+    with _cache_lock:
+        for s in syms:
+            hit = _cache.get(f"{tag}:{s}")
+            if hit and now - hit[0] < ttl:
+                if hit[1] is not None:
+                    out[s] = hit[1]
+            else:
+                need.append(s)
+    if not need:
+        return out
+    with _ps_lock:  # 同時很多人要：排隊，輪到時先看別人是不是已經抓好了
+        now = time.time()
+        with _cache_lock:
+            for s in list(need):
+                hit = _cache.get(f"{tag}:{s}")
+                if hit and now - hit[0] < ttl:
+                    need.remove(s)
+                    if hit[1] is not None:
+                        out[s] = hit[1]
+        for d in pmap(lambda p: _safe(fetch_batch, p, {}), [need[i:i + size] for i in range(0, len(need), size)]):
+            with _cache_lock:
+                for s, v in (d or {}).items():
+                    _cache[f"{tag}:{s}"] = (now, v)
+                    out[s] = v
+        with _cache_lock:  # 查不到的也記一下，免得每個人都再查一次
+            for s in need:
+                _cache.setdefault(f"{tag}:{s}", (now, None))
     return out
 
 
@@ -792,7 +954,7 @@ def tw_rank(include_etf=True):
         res = {}
         for key, sort in TW_SORT.items():
             rows = []
-            for part in POOL.map(lambda a: _safe(one, a, []), [("TAI", sort), ("TWO", sort)]):
+            for part in pmap(lambda a: _safe(one, a, []), [("TAI", sort), ("TWO", sort)]):
                 rows += part
             res[key] = rows
         return {"lists": res, "updated": int(time.time())}
@@ -814,7 +976,7 @@ def us_rank():
                  "value": (q.get("regularMarketPrice") or 0) * (q.get("regularMarketVolume") or 0)} for q in r]
 
     def load():
-        g, l, a = POOL.map(lambda s: _safe(scr, s, []), ["day_gainers", "day_losers", "most_actives"])
+        g, l, a = pmap(lambda s: _safe(scr, s, []), ["day_gainers", "day_losers", "most_actives"])
         res = _rank_rows(g + l + a)
         res["gainers"] = _rank_rows(g)["gainers"]
         res["losers"] = _rank_rows(l)["losers"]
@@ -1109,12 +1271,24 @@ def us_options(code, date=None):
             "expiry": str(o.get("expirationDate") or ""), "rows": sorted(strikes.values(), key=lambda r: r["strike"]), "currency": "USD"}
 
 
+_tf_block = [0.0]  # 期交所最近一次擋我們（429/403）的時間
+
+
 def taifex_post(body):
+    # 期交所前面有 Cloudflare，打太兇會整個 IP 被擋：被擋後 5 分鐘內完全不打，讓它自己解除
+    if time.time() - _tf_block[0] < 300:
+        raise RuntimeError("期交所暫時擋住連線，稍後自動重試")
     url = "https://mis.taifex.com.tw/futures/api/getQuoteList"
     req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=15, context=SSL_CTX) as r:
-        return json.loads(r.read().decode("utf-8", errors="replace"))["RtData"]["QuoteList"]
+    try:
+        with urllib.request.urlopen(req, timeout=15, context=SSL_CTX) as r:
+            return json.loads(r.read().decode("utf-8", errors="replace"))["RtData"]["QuoteList"]
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429):
+            _tf_block[0] = time.time()
+            print("TAIFEX blocked:", e.code, file=sys.stderr)
+        raise
 
 
 def _tf_body(stype, cid, month=""):
@@ -1145,8 +1319,13 @@ def tw_futures():
 OPT_RE = re.compile(r"^(TX[A-Z0-9])(\d+)([A-X])(\d)-O$")
 
 
+def _txo_rows():
+    # 期交所整張選擇權表很大、打太頻繁會被回 429：交易中 15 秒更新一次，休市 5 分鐘
+    return cached("txo", 15 if fut_session() else 300, lambda: taifex_post(_tf_body("O", "TXO")))
+
+
 def tw_options(expiry=None):
-    rows = cached("txo", 8, lambda: taifex_post(_tf_body("O", "TXO")))
+    rows = _txo_rows()
     spot = None
     series = {}
     for r in rows:
@@ -1409,6 +1588,8 @@ def us_info(code):
 
 
 def stock_info(code, tr=False):
+    if is_fut(code):  # 期貨沒有公司資料（Yahoo 也查不到），只給名稱
+        return {"code": code, "name": FUT[code][2], "market": "tw", "news": []}
     info = dict(tw_info(code) if is_tw(code) else us_info(code))
     info["news"] = _safe(news, code, [])
     if tr and not is_tw(code):
@@ -1527,7 +1708,7 @@ def cal_week(start, mkt):
             out[date].append(ev)
     # 經濟數據（前一天也抓，因為時差可能跨日）
     econ_days = [(d0 + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(-1, 7)]
-    for date, rows in zip(econ_days, POOL.map(lambda d: _safe(lambda x: _nas_rows("economicevents", x), d, []), econ_days)):
+    for date, rows in zip(econ_days, pmap(lambda d: _safe(lambda x: _nas_rows("economicevents", x), d, []), econ_days)):
         for r in rows:
             td, tt = _et_to_tw(date, r.get("gmt"))
             c = r.get("country")
@@ -1535,13 +1716,13 @@ def cal_week(start, mkt):
             add(td, {"type": "econ", "time": tt, "country": c, "countryZh": COUNTRY_ZH.get(c, c), "title": r.get("eventName"),
                      "actual": clean(r.get("actual")), "consensus": clean(r.get("consensus")), "previous": clean(r.get("previous"))})
     if mkt == "us":
-        for date, rows in zip(days, POOL.map(lambda d: _safe(lambda x: _nas_rows("earnings", x), d, []), days)):
+        for date, rows in zip(days, pmap(lambda d: _safe(lambda x: _nas_rows("earnings", x), d, []), days)):
             for r in rows:
                 cap = _num(str(r.get("marketCap") or "").replace("$", "").replace(",", "")) or 0
                 t = {"time-pre-market": "pre", "time-after-hours": "post"}.get(r.get("time"))
                 add(date, {"type": "earn", "code": "US." + r["symbol"], "symbol": r["symbol"], "title": r.get("name"), "cap": cap,
                            "session": t, "eps": r.get("epsForecast"), "lastEps": r.get("lastYearEPS"), "quarter": r.get("fiscalQuarterEnding")})
-        for date, rows in zip(days, POOL.map(lambda d: _safe(lambda x: _nas_rows("dividends", x), d, []), days)):
+        for date, rows in zip(days, pmap(lambda d: _safe(lambda x: _nas_rows("dividends", x), d, []), days)):
             for r in rows:
                 add(date, {"type": "div", "code": "US." + r["symbol"], "symbol": r["symbol"], "title": r.get("companyName"),
                            "amount": r.get("dividend_Rate"), "annual": r.get("indicated_Annual_Dividend"), "pay": r.get("payment_Date")})
@@ -1915,7 +2096,7 @@ def run_backtest(body):
     years = int(body.get("years") or 2)
     capital = float(body.get("capital") or (10_000_000 if st.get("mkt") == "tw" else 30_000))
     data = {}
-    for code, bars in zip(codes, POOL.map(lambda c: _safe(lambda x: _daily(x, years), c, []), codes)):
+    for code, bars in zip(codes, pmap(lambda c: _safe(lambda x: _daily(x, years), c, []), codes, HEAVY)):
         if years in (3,) and bars:  # 5y 資料截成 3 年
             cut = bars[-1]["t"] - 3 * 365 * 86400
             bars = [b for b in bars if b["t"] >= cut]
@@ -1998,7 +2179,7 @@ def _strategy_stats(st):
     key = (st["id"], st.get("updated"), datetime.now(TW).strftime("%Y%m%d"))
     if key not in _stats_cache:
         codes = (st.get("universe") or [])[:30]
-        data = {c: b for c, b in zip(codes, POOL.map(lambda c: _safe(lambda x: _daily(x, 5), c, []), codes)) if len(b) > 80}
+        data = {c: b for c, b in zip(codes, pmap(lambda c: _safe(lambda x: _daily(x, 5), c, []), codes, HEAVY)) if len(b) > 80}
         bench = _safe(lambda x: _daily(x, 5), bench_of(st), [])
         _stats_cache.clear() if len(_stats_cache) > 50 else None
         _stats_cache[key] = S.signal_stats(st, data, bench, horizons=(5, 20, 60))
@@ -2178,7 +2359,7 @@ def sentiment(hy):
 def macro_data():
     def load():
         ids = [s[0] for s in FRED_SERIES]
-        got = dict(zip(ids, POOL.map(lambda sid: _safe(fred, sid, []), ids)))
+        got = dict(zip(ids, pmap(lambda sid: _safe(fred, sid, []), ids)))
         cpi = got.get("CPIAUCSL") or []
         got["CPIAUCSL"] = [(cpi[i][0], round((cpi[i][1] / cpi[i - 12][1] - 1) * 100, 2)) for i in range(12, len(cpi))]
         series = {}
@@ -3109,7 +3290,7 @@ def screener(body):
     limit = min(int(body.get("limit") or 80), 150)
     pool = cand[:limit]
     results = []
-    for r, bars in zip(pool, POOL.map(lambda c: _safe(lambda x: _daily(x, 1), c["code"], []), pool)):
+    for r, bars in zip(pool, pmap(lambda c: _safe(lambda x: _daily(x, 1), c["code"], []), pool, HEAVY)):
         if len(bars) > 30 and S.signal_now(bars, tech):
             results.append(dict(r, detail=S.explain(tech, bars)))
     return {"rows": results, "total": total, "scanned": len(pool)}
@@ -3150,9 +3331,53 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def _direct_local(self):
+        return self.client_address[0] in ("127.0.0.1", "::1") and not self.headers.get("X-Forwarded-For")
+
+    def _host_ok(self):
+        """防 DNS rebinding：惡意網站把自己的網域指到 127.0.0.1，就能用你的瀏覽器讀寫本機的 NightMarket。
+        只接受 localhost、IP、*.ts.net、*.local、本機名稱、--share-url／--public-url 的網域與 NM_ALLOW_HOSTS 列的網域。"""
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host:
+            return True
+        name = host[1:host.find("]")] if host.startswith("[") and "]" in host else host.rsplit(":", 1)[0]
+        if name in ("localhost", "127.0.0.1", "::1") or name.endswith((".localhost", ".ts.net", ".local")) or re.fullmatch(r"[\d.]+|[0-9a-f]*:[0-9a-f:]+", name):
+            return True
+        if name in _allowed_hosts():
+            return True
+        return bool(PASSWORD) and not self._direct_local()  # 有密碼、又不是本機直連：反正要密碼，網域隨意（Docker、反向代理）
+
+    def _guard(self, post=False):
+        if not self._host_ok():
+            body = b"Host not allowed. Set NM_ALLOW_HOSTS=your.domain to allow it."
+            self.send_response(403)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+        if post:
+            # 防 CSRF：別的網站不能叫你的瀏覽器對這裡送 POST（改推播設定、下單、改持股）
+            origin = self.headers.get("Origin")
+            if self.headers.get("Sec-Fetch-Site") == "cross-site" or (origin and urllib.parse.urlparse(origin).netloc.lower() != (self.headers.get("Host") or "").lower()):
+                self.send_json({"ok": False, "error": "拒絕跨站請求", "msg": "拒絕跨站請求"}, 403)
+                return False
+            if "application/json" not in (self.headers.get("Content-Type") or ""):
+                self.send_json({"ok": False, "error": "只接受 JSON", "msg": "只接受 JSON"}, 415)
+                return False
+        return True
+
+    def list_directory(self, path):  # 不列出資料夾內容
+        self.send_error(404)
+        return None
+
     def end_headers(self):
         if not self.path.startswith("/api/"):
             self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        if self.is_share:  # 分享與公開版不讓別的網站用 iframe 嵌入（防點擊劫持）
+            self.send_header("X-Frame-Options", "DENY")
         super().end_headers()
 
     def send_json(self, obj, status=200):
@@ -3165,6 +3390,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if not self._guard():
+            return
         if not self._authorized():
             return self._deny()
         u = urllib.parse.urlparse(self.path)
@@ -3253,11 +3480,15 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({"error": str(e)}, 500)
 
     def do_POST(self):
+        if not self._guard(post=True):
+            return
         if not self._authorized():
             return self._deny()
         u = urllib.parse.urlparse(self.path)
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if n > 2_000_000:
+                return self.send_json({"ok": False, "msg": "資料太大"}, 413)
             body = json.loads(self.rfile.read(n) or b"{}")
             if u.path == "/api/strategies":
                 self.send_json(strategy_upsert(body))
@@ -3341,11 +3572,21 @@ def share_info():
     return {"enabled": True, "url": f"{base}/?k={tok}"}
 
 
+def _allowed_hosts():
+    hs = {socket.gethostname().lower()}
+    for u in (SHARE.get("url"), PUBLIC.get("url")):
+        if u:
+            hs.add((urllib.parse.urlparse(u).hostname or "").lower())
+    hs.update(h.strip().lower() for h in os.environ.get("NM_ALLOW_HOSTS", "").split(",") if h.strip())
+    return hs
+
+
 class ShareHandler(Handler):
     """分享用的 port：功能跟本機完全一樣，只是要帶密鑰。
     第一次用 /?k=密鑰 開啟後存成 cookie，之後直接連就好；重設密鑰後舊連結失效。"""
     COOKIE = "nm_share"
     is_share = True
+    timeout = 30  # 連上來卻不送資料的連線 30 秒後斷掉（防慢速攻擊佔住執行緒）
 
     def _authorized(self):
         u = urllib.parse.urlparse(self.path)
@@ -3388,6 +3629,8 @@ class ShareHandler(Handler):
         # 不要轉址：裝了 service worker 之後，瀏覽器會拒絕 service worker 交回「轉址過」的頁面，
         # 朋友第二次點同一條連結就會變成「無法連上這個網站」
         self._set_cookie = None
+        if not self._guard():
+            return
         if not self._authorized():
             return self._deny()
         u = urllib.parse.urlparse(self.path)
@@ -3451,9 +3694,57 @@ class _RateLimit:
 _pub_rl = _RateLimit()
 
 
+PUB_INTERVALS = {"1m", "2m", "5m", "15m", "30m", "60m", "90m", "1d", "1wk", "1mo", "3mo"}
+PUB_RANGES = {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"}
+PUB_CODE_RE = re.compile(r"^[A-Za-z0-9.^=:_&-]{1,40}$")
+
+
+def _pub_check_rules(groups, max_rules=12, max_n=300):
+    """公開版的策略條件：條件數、週期 N 都設上限（N 太大會讓回測算很久，等於讓人拖垮伺服器）。"""
+    for g in groups:
+        rules = (g or {}).get("rules") or []
+        if not isinstance(rules, list) or len(rules) > max_rules:
+            return f"每組條件最多 {max_rules} 個"
+        for r in rules:
+            for side in ("a", "b"):
+                o = (r or {}).get(side) or {}
+                n = o.get("n")
+                if n is not None and not (isinstance(n, (int, float)) and 1 <= n <= max_n):
+                    return f"週期 N 要在 1～{max_n} 之間"
+    return None
+
+
 class PublicHandler(Handler):
     """公開體驗版：功能是本機版的子集，個人資料一律看不到也改不到。"""
     is_share = True
+    timeout = 30  # 連上來卻不送資料的連線 30 秒後斷掉（防慢速攻擊佔住執行緒）
+
+    def send_json(self, obj, status=200):
+        if status >= 400:  # 出錯時可能還有沒讀完的資料，這條連線用完就關，避免下一個請求讀到垃圾
+            self.close_connection = True
+        if status >= 500:  # 錯誤細節（檔案路徑、上游網址）不給陌生人看
+            print("public error:", self.path, obj, file=sys.stderr)
+            obj = {"ok": False, "error": "伺服器錯誤，請稍後再試", "msg": "伺服器錯誤，請稍後再試"}
+        return super().send_json(obj, status)
+
+    def _bad_params(self, path, q):
+        if path in ("/api/quote", "/api/spark"):
+            codes = [c for c in q.get("codes", "").split(",") if c]
+            if len(codes) > 80 or not all(PUB_CODE_RE.match(c) for c in codes):
+                return "代號格式不對或太多（最多 80 個）"
+        if "code" in q and not PUB_CODE_RE.match(q["code"]):
+            return "代號格式不對"
+        if path == "/api/kline" and (q.get("interval", "1d") not in PUB_INTERVALS or q.get("range", "1y") not in PUB_RANGES):
+            return "K 線週期不支援"
+        if path == "/api/calendar" and q.get("date") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", q["date"]):
+            return "日期格式不對"
+        if path == "/api/calweek" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", q.get("start", "")):
+            return "日期格式不對"
+        if path == "/api/search" and len(q.get("q", "")) > 40:
+            return "搜尋字太長"
+        if path == "/api/inst" and not q.get("days", "10").isdigit():
+            return "天數格式不對"
+        return None
 
     def _authorized(self):
         return True
@@ -3489,6 +3780,8 @@ class PublicHandler(Handler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if not self._guard():
+            return
         u = urllib.parse.urlparse(self.path)
         if u.path in ("/", "/index.html"):
             return self._send_index()
@@ -3497,6 +3790,9 @@ class PublicHandler(Handler):
         if self._limited("api"):
             return
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        bad = self._bad_params(u.path, q)
+        if bad:
+            return self.send_json({"ok": False, "error": bad, "msg": bad}, 400)
         try:
             if u.path == "/api/share":
                 return self.send_json({"enabled": False, "guest": True, "public": True})
@@ -3517,11 +3813,31 @@ class PublicHandler(Handler):
         return super().do_GET()
 
     def do_POST(self):
+        if not self._guard(post=True):
+            return
         u = urllib.parse.urlparse(self.path)
         if u.path not in PUB_POST_HEAVY:
             return self.send_json({"ok": False, "error": PUB_MSG, "msg": PUB_MSG, "public": True}, 403)
         if self._limited("api") or self._limited("heavy"):
             return
+        # 先讀進來檢查：大小上限、條件數與週期上限；檢查過的內容放回去給原本的處理程式用
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= n <= 256 * 1024:
+                return self.send_json({"ok": False, "error": "資料太大", "msg": "資料太大"}, 413)
+            raw = self.rfile.read(n)
+            body = json.loads(raw or b"{}")
+            assert isinstance(body, dict)
+        except Exception:
+            return self.send_json({"ok": False, "error": "資料格式不對", "msg": "資料格式不對"}, 400)
+        if u.path == "/api/backtest" and not isinstance(body.get("strategy"), dict):
+            return self.send_json({"ok": False, "error": "資料格式不對", "msg": "資料格式不對"}, 400)
+        st = body.get("strategy") if isinstance(body.get("strategy"), dict) else {}
+        bad = _pub_check_rules([st.get("entry"), st.get("exit"), body.get("tech") if isinstance(body.get("tech"), dict) else None])
+        if not bad and u.path == "/api/backtest" and len(st.get("universe") or []) > 20:
+            bad = "股票池最多 20 檔"
+        if bad:
+            return self.send_json({"ok": False, "error": bad, "msg": bad}, 400)
         busy = {"ok": False, "error": "現在使用的人比較多，請過一分鐘再試", "msg": "現在使用的人比較多，請過一分鐘再試"}
         with _pub_queue["lock"]:
             if _pub_queue["n"] >= PUB_QUEUE_MAX:
@@ -3534,9 +3850,11 @@ class PublicHandler(Handler):
                 _pub_queue["n"] -= 1
         if not got:
             return self.send_json(busy, 429)
+        orig, self.rfile = self.rfile, io.BytesIO(raw)  # 已經讀過的內容放回去給原本的處理程式用
         try:
             return super().do_POST()
         finally:
+            self.rfile = orig
             _pub_heavy.release()
 
 
