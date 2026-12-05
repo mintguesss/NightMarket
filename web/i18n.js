@@ -316,10 +316,19 @@ if (LANG === 'en') {
 function setLang(l) { try { localStorage.setItem('tw.lang', JSON.stringify(l)); } catch {} location.reload(); }
 // 公開體驗版、微台
 Object.assign(I18N_EN, {
-  '微台指近月': 'Micro TAIEX Futures (front month)', '完整版': 'Full app', '下載免費完整版': 'Get the free full app', '前往下載': 'Download',
+  '微台指近月': 'Micro TAIEX Futures (front month)', '台指期次月': 'TAIEX Futures (next month)', '小台指次月': 'Mini TAIEX Futures (next month)', '微台指次月': 'Micro TAIEX Futures (next month)', '完整版': 'Full app', '下載免費完整版': 'Get the free full app', '前往下載': 'Download',
   '公開體驗版不能用這個功能，請下載免費完整版': 'Not available in the public demo — get the free full app',
   '歡迎！這是免費的公開體驗版，不用註冊。台股五檔、台指期／小台／微台都是即時的': 'Welcome! This is the free public demo, no sign-up. Taiwan order books and TAIEX futures are real-time.',
   '策略已存在這個瀏覽器（監控與推播要下載完整版）': 'Saved in this browser (monitoring and push alerts need the full app)',
   '請求太頻繁，請稍等一分鐘再試': 'Too many requests — try again in a minute', '現在使用的人比較多，請過幾秒再試': 'Busy right now — try again in a few seconds',
   '代號，例如 2330、微台': 'Symbol, e.g. 2330 or 微台', '回測中…（抓歷史資料需要幾秒；人多時會排隊）': 'Backtesting… (fetching history takes a few seconds; you may wait in a queue when it is busy)',
+  // 加密市場
+  '加密': 'Crypto', '加密 24 小時交易': 'Crypto · trades 24/7', '掛單': 'Book', '合約': 'Perps', '24h 最高': '24h high', '24h 最低': '24h low', '24h 前': '24h ago', '成交額': 'Turnover',
+  '主流幣': 'Majors', '熱門公鏈・應用': 'Layer 1s & apps', '迷因幣': 'Meme coins', '搜尋加密貨幣：BTC、SOL、比特幣': 'Search crypto: BTC, SOL, Bitcoin',
+  '載入掛單簿…': 'Loading order book…', '目前沒有掛單資料': 'No order book data', '載入合約數據…': 'Loading perpetual data…', '這個幣在幣安沒有 U 本位永續合約': 'No USDT-margined perpetual on Binance for this coin',
+  '資金費率（每 8 小時結算一次）': 'Funding rate (settles every 8 hours)', '目前': 'Now', '下次結算': 'Next funding', '近 7 天平均': '7-day avg', '標記價格': 'Mark price',
+  '正的＝做多的人付錢給做空的人，代表多方比較擁擠；負的相反。': 'Positive = longs pay shorts, so longs are crowded; negative is the opposite.',
+  '未平倉量': 'Open interest', '合約數': 'Contracts', '價值': 'Value', '近 7 天': '7 days', '多空人數比（散戶帳戶）': 'Long/short account ratio', '多空比': 'L/S ratio', '做多帳戶': 'Long accounts', '大戶持倉多空比': 'Top traders L/S (positions)',
+  '加密貨幣目前不能模擬下單': 'Paper trading is not available for crypto', '⚠ 幣安暫時連不上，加密報價改用 OKX': '⚠ Binance is unreachable; crypto quotes are from OKX',
+  '台指期次月': 'TAIEX Futures (next month)',
 });

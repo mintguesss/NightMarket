@@ -499,7 +499,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
 /* 台美切換：單顆按鈕 */
 .mkt-btn { position: relative; flex: none; display: flex; flex-direction: column; align-items: center; gap: 5px; margin: 2px 0 14px; padding: 0; background: none; border: 0; cursor: pointer; }
-.mkt-btn.tw { --mx: #d9a55c; } .mkt-btn.us { --mx: #6fb6f2; }
+.mkt-btn.tw { --mx: #d9a55c; } .mkt-btn.us { --mx: #6fb6f2; } .mkt-btn.crypto { --mx: #f3ba2f; }
+body[data-mkt="crypto"] #nav [data-view="ai"], body[data-mkt="crypto"] #nav [data-view="screener"], body[data-mkt="crypto"] #nav [data-view="calendar"],
+body[data-mkt="crypto"] #nav [data-view="options"], body[data-mkt="crypto"] #nav [data-view="paper"] { display: none; }
 .mx { position: relative; display: block; width: 40px; height: 40px; border-radius: 11px; overflow: hidden; box-shadow: 0 0 0 1px var(--line2); transition: box-shadow .3s; }
 .mx-ring { position: absolute; inset: -60%; background: conic-gradient(from 0deg, transparent 0 72%, color-mix(in srgb, var(--mx) 70%, transparent) 88%, transparent 100%); animation: mxSpin 5s linear infinite; }
 .mx-core { position: absolute; inset: 1px; border-radius: 10px; display: grid; place-items: center;

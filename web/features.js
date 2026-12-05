@@ -67,11 +67,16 @@ function newStrategy(tpl = {}) {
     exit: tpl.exit || { mode: 'any', rules: [] }, stop_loss: tpl.stop_loss ?? 8, take_profit: tpl.take_profit ?? 0, trailing_stop: tpl.trailing_stop ?? 0, max_hold: tpl.max_hold ?? 0,
     min_hold: tpl.min_hold ?? 0, atr_stop: tpl.atr_stop ?? 0, cooldown: tpl.cooldown ?? 0, benchmark: tpl.mkt === state.mkt ? tpl.benchmark || '' : '', size_pct: 100, enabled: false, alert: true, auto_trade: false }));
 }
+// 加密市場的回測結果（2026-12 測：幣安成交額前 20 大幣、近 3 年、手續費買賣各 0.1%）。
+// 現在的前 20 大是活下來的幣（倖存者偏差），實際只會更差；抄底類在加密全部虧錢，趨勢類較好
+const CRYPTO_RESEARCH = {"均線黃金交叉": "+33%、最大回撤 -30%、勝率 25%", "RSI 超賣反彈": "-20%、最大回撤 -24%、勝率 13%", "布林下軌反彈": "-38%、最大回撤 -42%、勝率 23%", "量增突破 20 日高": "+93%、最大回撤 -15%、勝率 36%", "MACD 黃金交叉": "+117%、最大回撤 -40%、勝率 27%", "KD 低檔黃金交叉": "-28%、最大回撤 -33%、勝率 26%", "海龜通道突破": "+41%、最大回撤 -26%、勝率 23%", "均線多頭排列": "+235%、最大回撤 -26%、勝率 26%", "趨勢跟隨＋移動停損": "-10%、最大回撤 -12%、勝率 28%", "負乖離過大反彈": "-26%、最大回撤 -39%、勝率 39%", "布林收斂後突破": "+11%、最大回撤 -4%、勝率 46%", "連跌後反彈": "+2%、最大回撤 -4%、勝率 54%", "接近 52 週新高": "+10%、最大回撤 -3%、勝率 47%", "SAR 翻多": "+49%、最大回撤 -28%、勝率 32%", "MFI 超賣＋OBV 轉強": "+0%、最大回撤 -3%、勝率 11%"};
+const CRYPTO_NO_TPL = new Set(['跳空上漲續強']); // 24 小時交易沒有跳空
+const tplResearch = (t) => (state.mkt === 'crypto' ? (CRYPTO_RESEARCH[t.name] ? `加密 3 年 ${CRYPTO_RESEARCH[t.name]}（同期抱著不動 +114%）` : '') : t.research);
 PAGES.strategy = {
   async load() {
     await loadOperands();
     stState.list = PUB ? store.get('pub.strategies', []) : await api('/api/strategies').catch(() => []);
-    $('#stTemplates').innerHTML = STRAT_TEMPLATES.filter((t) => !t.mkt || t.mkt === state.mkt).map((t) => `<button class="preset" data-tpl="${STRAT_TEMPLATES.indexOf(t)}" title="${esc(t.desc + (t.research ? '\n\n' + t.research : ''))}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small>${t.research ? `<small class="tpl-research">📊 ${esc(t.research)}</small>` : ''}</button>`).join('');
+    $('#stTemplates').innerHTML = STRAT_TEMPLATES.filter((t) => (!t.mkt || t.mkt === state.mkt) && !(state.mkt === 'crypto' && CRYPTO_NO_TPL.has(t.name))).map((t) => { const rs = tplResearch(t); return `<button class="preset" data-tpl="${STRAT_TEMPLATES.indexOf(t)}" title="${esc(t.desc + (rs ? '\n\n' + rs : ''))}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small>${rs ? `<small class="tpl-research">📊 ${esc(rs)}</small>` : ''}</button>`; }).join('');
     this.regime();
     this.renderList(); this.events();
     if (stState.cur && stState.cur.mkt !== state.mkt) stState.cur = null;
@@ -94,7 +99,7 @@ PAGES.strategy = {
     const mine = stState.list.filter((x) => x.mkt === state.mkt);
     $('#stList').innerHTML = mine.length ? mine.map((x) => `<div class="st-item ${stState.cur?.id === x.id ? 'active' : ''}" data-id="${x.id}">
       <div class="st-item-h"><b>${esc(x.name)}</b><span class="flex1"></span>${x.enabled ? '<span class="tag buy">監控中</span>' : '<span class="tag">暫停</span>'}</div>
-      <div class="muted small">${(x.universe || []).length} 檔　${PUB ? '存在這個瀏覽器' : `${x.alert ? '🔔 提醒' : ''} ${x.auto_trade ? '🤖 自動模擬下單' : ''}`}</div></div>`).join('') : `<div class="empty" style="padding:12px">還沒有${state.mkt === 'tw' ? '台股' : '美股'}策略</div>`;
+      <div class="muted small">${(x.universe || []).length} 檔　${PUB ? '存在這個瀏覽器' : `${x.alert ? '🔔 提醒' : ''} ${x.auto_trade ? '🤖 自動模擬下單' : ''}`}</div></div>`).join('') : `<div class="empty" style="padding:12px">還沒有${MKT_NAME[state.mkt]}策略</div>`;
   },
   async events() {
     if (PUB) { $('#stEvents').innerHTML = `<div class="pub-note">公開體驗版不會監控策略。想在訊號出現時收到 Telegram／Discord 推播（台指期、小台、微台夜盤也會推），請<a href="#" data-act-dl>下載免費完整版</a>。</div>`; return; }
@@ -324,7 +329,8 @@ PAGES.heatmap = {
   tick() { if (Date.now() - hmState.t > 30000) this.refresh(); },
   draw() {
     const d = hmState.data[state.mkt], wrap = $('#hmWrap'); if (!d) return;
-    $('#hmSub').textContent = LANG === 'en' ? `Top ${d.rows.length} by market cap${state.mkt === 'tw' ? ' (ex-ETF)' : ''}` : state.mkt === 'tw' ? `市值前 ${d.rows.length} 大（不含 ETF）` : `市值前 ${d.rows.length} 大美股`;
+    $('#hmSub').textContent = state.mkt === 'crypto' ? (LANG === 'en' ? `Top ${d.rows.length} coins by 24h volume (Binance, ex-stablecoins); size = 24h volume` : `24 小時成交額前 ${d.rows.length} 大幣（幣安，不含穩定幣），格子大小＝成交額`)
+      : LANG === 'en' ? `Top ${d.rows.length} by market cap${state.mkt === 'tw' ? ' (ex-ETF)' : ''}` : state.mkt === 'tw' ? `市值前 ${d.rows.length} 大（不含 ETF）` : `市值前 ${d.rows.length} 大美股`;
     $('#hmUpd').textContent = '更新於 ' + new Date(d.updated * 1000).toTimeString().slice(0, 8);
     $('#hmLegend').innerHTML = [-3, -2, -1, 0, 1, 2, 3].map((p) => `<span style="background:${hmColor(p)}">${p > 0 ? '+' : ''}${p}%</span>`).join('');
     const W = wrap.clientWidth, H = wrap.clientHeight;
@@ -401,7 +407,7 @@ PAGES.multi = {
       if (P.agg) bars = aggregate(bars, P.agg, off);
       bars = sanitizeBars(bars, P.agg || STEP_OF[P.interval]);
       if (!bars.length) throw new Error('沒有資料');
-      const pf = pxDp(bars.at(-1).c) === 0 ? { type: 'price', precision: 0, minMove: 1 } : { type: 'price', precision: 2, minMove: 0.01 };
+      const pf = pxFmt(bars.at(-1).c);
       cell.querySelector('.mt-name').textContent = nameOf(code);
       this.showQ(i);
       const c = bars.map((b) => b.c), mas = [[20, '#f5a524'], [60, '#26c6da']];
@@ -482,7 +488,7 @@ $('#mtFill').addEventListener('click', () => { mtSave(state.watch.slice(0, 9)); 
 $('#mtGrid').addEventListener('change', (e) => {
   if (!e.target.classList.contains('mt-code')) return;
   const i = +e.target.closest('.mt-cell').dataset.i, v = e.target.value.trim().toUpperCase(), codes = mtCodes();
-  codes[i] = v ? (state.mkt === 'tw' ? v : 'US.' + v.replace(/^US\./, '')) : null; mtSave(codes);
+  codes[i] = v ? (state.mkt === 'tw' ? v : state.mkt === 'crypto' ? 'C.' + v.replace(/^C\./, '').replace(/USDT$/, '') + 'USDT' : 'US.' + v.replace(/^US\./, '')) : null; mtSave(codes);
   mtState.charts[i].code = codes[i];
   (async () => { if (codes[i]) { try { Object.assign(state.quotes, await api('/api/quote?codes=' + encodeURIComponent(codes[i]))); } catch {} } PAGES.multi.update(i); })();
 });

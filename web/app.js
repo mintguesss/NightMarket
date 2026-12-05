@@ -12,10 +12,14 @@ const DEFAULT_WATCH = ['2330', '2317', '2454', '2308', '2382', '2303', '3711', '
   'Y.CL=F', 'US.GOOGL', 'US.SPCX', 'US.SKHY', 'US.NOK', 'US.COHR', 'US.AAOI', 'US.LITE', 'US.SNDK', 'US.MU', 'US.WDC', 'US.STX', 'US.AMD', 'US.ARM',
   'US.INTC', 'US.NVDA', 'US.TSLA', 'Y.BTC-USD'];
 const usCode = (c) => c.startsWith('US.') || c.startsWith('Y.');
-const FOOT_NAMES = { t00: '加權', o00: '櫃買', 'FUT.TXF': '台指期', 'US.^DJI': '道瓊', 'US.^IXIC': '那斯達克', 'US.^GSPC': '標普500', 'US.^SOX': '費半', 'Y.^VIX': 'VIX', 'Y.ES=F': '標普期', 'Y.NQ=F': '那指期', 'FX.USDTWD': '美元/台幣' };
-const FOOT_BY = { tw: ['t00', 'o00', 'FUT.TXF', 'FX.USDTWD'], us: ['US.^DJI', 'US.^IXIC', 'US.^GSPC', 'US.^SOX', 'Y.^VIX', 'Y.ES=F', 'Y.NQ=F', 'FX.USDTWD'] };
-const MKT_INDEX = { tw: 't00', us: 'US.^GSPC' };
-const DEFAULT_CODE = { tw: '2330', us: 'US.NVDA' };
+// 加密市場：幣安現貨 USDT 交易對，代號 C.BTCUSDT
+const DEFAULT_CRYPTO = ['C.BTCUSDT', 'C.ETHUSDT', 'C.BNBUSDT', 'C.SOLUSDT', 'C.XRPUSDT', 'C.DOGEUSDT', 'C.ADAUSDT', 'C.TRXUSDT', 'C.LINKUSDT', 'C.AVAXUSDT', 'C.SUIUSDT', 'C.TONUSDT'];
+const MKTS = ['tw', 'us', 'crypto'], MKT_NAME = { tw: '台股', us: '美股', crypto: '加密' }, MKT_TAG = { tw: 'TW', us: 'US', crypto: '₿' };
+const CRYPTO_NO_VIEW = ['ai', 'screener', 'options', 'calendar', 'paper']; // 加密市場沒有的頁面
+const FOOT_NAMES = { 'C.BTCUSDT': 'BTC', 'C.ETHUSDT': 'ETH', 'C.SOLUSDT': 'SOL', 'C.BNBUSDT': 'BNB', t00: '加權', o00: '櫃買', 'FUT.TXF': '台指期', 'US.^DJI': '道瓊', 'US.^IXIC': '那斯達克', 'US.^GSPC': '標普500', 'US.^SOX': '費半', 'Y.^VIX': 'VIX', 'Y.ES=F': '標普期', 'Y.NQ=F': '那指期', 'FX.USDTWD': '美元/台幣' };
+const FOOT_BY = { tw: ['t00', 'o00', 'FUT.TXF', 'FX.USDTWD'], us: ['US.^DJI', 'US.^IXIC', 'US.^GSPC', 'US.^SOX', 'Y.^VIX', 'Y.ES=F', 'Y.NQ=F', 'FX.USDTWD'], crypto: ['C.BTCUSDT', 'C.ETHUSDT', 'C.SOLUSDT', 'C.BNBUSDT', 'FX.USDTWD'] };
+const MKT_INDEX = { tw: 't00', us: 'US.^GSPC', crypto: 'C.BTCUSDT' };
+const DEFAULT_CODE = { tw: '2330', us: 'US.NVDA', crypto: 'C.BTCUSDT' };
 const PERIODS = {
   tick: { interval: '1m', range: '1d', line: true, label: '分時' },
   '5d': { interval: '5m', range: '5d', line: true, label: '5日' },
@@ -62,7 +66,8 @@ if (!store.get('tw.watch.tw') && !store.get('tw.watch.us')) {
   store.set('tw.watch.tw', old.filter((c) => !usCode(c)));
   store.set('tw.watch.us', old.filter(usCode).length ? old.filter(usCode) : DEFAULT_WATCH.filter(usCode));
 }
-const MKT0 = store.get('tw.mkt', 'tw');
+if (!store.get('tw.watch.crypto')) store.set('tw.watch.crypto', DEFAULT_CRYPTO);
+const MKT0 = MKTS.includes(store.get('tw.mkt', 'tw')) ? store.get('tw.mkt', 'tw') : 'tw';
 const state = {
   mkt: MKT0,
   watch: store.get('tw.watch.' + MKT0, []),
@@ -112,7 +117,9 @@ function downloadPanel() {
 }
 const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'down' : 'flat');
 const fmtP = (v, d = 2) => (v == null || isNaN(v) ? '--' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
-const pxDp = (v) => (Math.abs(v) >= 10000 ? 0 : 2); // 韓圜、日圓這類大數字價格不顯示小數
+// 韓圜、日圓這類大數字價格不顯示小數；1 元以下（小幣、雞蛋水餃股）多顯示幾位
+const pxDp = (v) => { const a = Math.abs(v); return a >= 10000 ? 0 : a >= 1 || !a ? 2 : a >= 0.01 ? 4 : a >= 0.0001 ? 6 : 8; };
+const pxFmt = (v) => { const dp = pxDp(v); return { type: 'price', precision: dp, minMove: 10 ** -dp }; };
 const fmtInt = (v) => (v == null || isNaN(v) ? '--' : Math.round(v).toLocaleString('en-US'));
 const sign = (v) => (v > 0 ? '+' : '');
 const fmtVol = (v) => { if (v == null || isNaN(v)) return '--'; const a = Math.abs(v);
@@ -126,7 +133,8 @@ const isTW = (c) => !c.includes('.') && c !== 't00' && c !== 'o00';
 const isEtf = (c) => /^00/.test(c) || ['US.QQQ', 'US.SPY', 'US.VOO', 'US.SOXX', 'US.SMH', 'US.DIA', 'US.IWM', 'US.TQQQ', 'US.SOXL'].includes(c);
 const isOpt = (c) => c.startsWith('OPT.');
 const isFut = (c) => c.startsWith('FUT.'); // 台指期近月 FUT.TXF、小台指近月 FUT.MXF、微台指近月 FUT.TMF
-const showCode = (c) => (c.startsWith('US.') ? c.slice(3) : isFut(c) ? c.slice(4) : isGL(c) ? c.slice(2).replace(/\.[A-Z]{1,3}$/, '') : c.startsWith('Y.') ? c.slice(2).replace(/=F$|-USD$/, '') : isOpt(c) ? (c.startsWith('OPT.TW:') ? '台指選' : '美股選擇權') : c);
+const isCrypto = (c) => c.startsWith('C.');
+const showCode = (c) => (isCrypto(c) ? c.slice(2).replace(/USDT$/, '') : c.startsWith('US.') ? c.slice(3) : isFut(c) ? c.slice(4) : isGL(c) ? c.slice(2).replace(/\.[A-Z]{1,3}$/, '') : c.startsWith('Y.') ? c.slice(2).replace(/=F$|-USD$/, '') : isOpt(c) ? (c.startsWith('OPT.TW:') ? '台指選' : '美股選擇權') : c);
 const multOf = (c) => (c.startsWith('OPT.TW:') ? 50 : c.startsWith('OPT.US:') ? 100 : 1);
 const mktOf = (c) => (isUS(c) ? 'us' : state.listMap[c]?.mkt || state.quotes[c]?.mkt);
 // 常見美股、期貨、加密貨幣的中文名稱（台灣慣用譯名）放在 names-zh.json，前後端共用；中文介面優先顯示
@@ -134,6 +142,7 @@ let ZH_NAME = {};
 fetch('names-zh.json').then((r) => r.json()).then((m) => { ZH_NAME = m; renderWatch(); renderSide(); }).catch(() => {});
 const nameOf = (c) => {
   if (c === 't00') return '加權指數';
+  if (isCrypto(c)) return (LANG !== 'en' && ZH_NAME['Y.' + showCode(c) + '-USD']) || showCode(c) + '/USDT';
   const q = state.quotes[c];
   if (!isTW(c) && LANG !== 'en' && ZH_NAME[c]) return ZH_NAME[c];
   if (!isTW(c)) return state.names[c] || q?.name || showCode(c);
@@ -146,9 +155,10 @@ function twNow() { return new Date(Date.now() + (new Date().getTimezoneOffset() 
 function twOpen() { const n = twNow(), d = n.getDay(), m = n.getHours() * 60 + n.getMinutes(); return d >= 1 && d <= 5 && m >= 9 * 60 && m <= 13 * 60 + 30; }
 const usOpen = () => state.mkt === 'us' && !!state.quotes['US.^GSPC']?.isOpen;
 const usActive = () => state.mkt === 'us' && ['REGULAR', 'PRE', 'POST'].includes(state.quotes['US.NVDA']?.session || state.quotes[state.code]?.session || state.quotes['US.^GSPC']?.session);
-const isOpenFor = (c) => (isTW(c) || c === 't00' ? twOpen() : !!state.quotes[c]?.isOpen);
+const isOpenFor = (c) => (isCrypto(c) ? true : isTW(c) || c === 't00' ? twOpen() : !!state.quotes[c]?.isOpen);
 function chgOf(q) { if (!q || q.price == null || !q.prev) return { d: 0, pct: 0 }; const d = q.price - q.prev; return { d, pct: (d / q.prev) * 100 }; }
 function tickSize(p, code) {
+  if (isCrypto(code)) return 10 ** -pxDp(p);
   if (!isTW(code)) return 0.01;
   if (code.startsWith('00')) return p < 50 ? 0.01 : 0.05;
   return p < 10 ? 0.01 : p < 50 ? 0.05 : p < 100 ? 0.1 : p < 500 ? 0.5 : p < 1000 ? 1 : 5;
@@ -322,7 +332,7 @@ const rightPad = () => (state.fan && FAN[state.period] ? FAN[state.period].h + 3
 function futureTimes(t, h, period) {
   const out = []; let x = t;
   for (let k = 0; k < h; k++) {
-    if (period === 'D') { do { x += 86400; } while ([0, 6].includes(new Date((x + state.off) * 1000).getUTCDay())); }
+    if (period === 'D') { do { x += 86400; } while (!isCrypto(state.code) && [0, 6].includes(new Date((x + state.off) * 1000).getUTCDay())); }
     else if (period === 'W') x += 7 * 86400;
     else { const d = new Date((x + state.off) * 1000); d.setUTCMonth(d.getUTCMonth() + 1); x = d.getTime() / 1000 - state.off; }
     out.push(x);
@@ -330,7 +340,7 @@ function futureTimes(t, h, period) {
   return out;
 }
 function addFan(bars) {
-  const cfg = FAN[state.period], f = IND.fan(bars, cfg.h, cfg.look); if (!f) return;
+  const cfg = isCrypto(state.code) && state.period === 'D' ? { h: 30, look: 365 } : FAN[state.period], f = IND.fan(bars, cfg.h, cfg.look); if (!f) return;
   const t0 = bars[bars.length - 1].t, ts = [t0, ...futureTimes(t0, cfg.h, state.period)];
   f.bands.forEach((b) => {
     const outer = Math.abs(b.z) > 1, mid = b.z === 0;
@@ -361,7 +371,7 @@ function renderMain() {
   state.fillTimes = null;
   const bars = state.bars, P = PERIODS[state.period];
   if (!bars.length) { primary = null; draw.redraw(); return; }
-  const closes = bars.map((b) => b.c), big = pxDp(closes[closes.length - 1]) === 0, pf = big ? { type: 'price', precision: 0, minMove: 1 } : { type: 'price', precision: 2, minMove: 0.01 };
+  const closes = bars.map((b) => b.c), pf = pxFmt(closes[closes.length - 1]);
   if (P.line) {
     const last = closes[closes.length - 1], base = state.prev ?? closes[0], col = last >= base ? UP : DOWN;
     primary = mkSeries(mainChart, mainSeries, 'Area', { lineColor: col, topColor: col + '44', bottomColor: col + '05', lineWidth: 1.5, priceFormat: pf, priceLineVisible: false });
@@ -378,7 +388,7 @@ function renderMain() {
     if (base) priceLine(primary, { price: base, color: '#7d8494', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: base === state.quotes[state.code]?.price && base !== state.quotes[state.code]?.prev ? '收盤' : '昨收' }); // 盤後、夜盤比的是最近一次收盤
     let pv = 0, vv = 0;
     const avg = bars.map((b, i) => {
-      if (i > 0 && !state.futSess && Math.floor((b.t + state.off) / 86400) !== Math.floor((bars[i - 1].t + state.off) / 86400)) { pv = 0; vv = 0; }
+      if (i > 0 && !state.futSess && !isCrypto(state.code) && Math.floor((b.t + state.off) / 86400) !== Math.floor((bars[i - 1].t + state.off) / 86400)) { pv = 0; vv = 0; }
       pv += ((b.h + b.l + b.c) / 3) * b.v; vv += b.v; return vv ? pv / vv : b.c;
     });
     const l = { name: '均價', color: '#f5a524', vals: avg };
@@ -538,7 +548,7 @@ async function loadKline(keepRange = false) {
     state.regular = d.ext ? d.regular || [] : []; state.postEnd = d.postEnd;
     let bars = d.bars;
     state.futSess = isFut(code) && d.sessions?.length ? d.sessions : null;
-    if (state.period === 'tick' && bars.length && !isFut(code)) { const lastDay = Math.floor((bars[bars.length - 1].t + state.off) / 86400); bars = bars.filter((b) => Math.floor((b.t + state.off) / 86400) === lastDay); }
+    if (state.period === 'tick' && bars.length && !isFut(code) && !isCrypto(code)) { const lastDay = Math.floor((bars[bars.length - 1].t + state.off) / 86400); bars = bars.filter((b) => Math.floor((b.t + state.off) / 86400) === lastDay); }
     state.tickWin = null; state.sessShown = null;
     if (sessOn() && bars.length) {
       const m = sessResolved(), H = 3600, now = Date.now() / 1000;
@@ -613,8 +623,13 @@ function liveUpdate() {
   const step = INTRADAY_LIVE.has(state.period) ? P.agg || ({ '1m': 60, '2m': 120, '5m': 300 }[P.interval]) : 0;
   if (!step && P.interval !== '1d' && P.interval !== '1wk' && P.interval !== '1mo') return;
   const last = state.bars[state.bars.length - 1], volMul = isTW(state.code) ? 1000 : 1;
-  const dv = state.lastVol != null && q.volume != null ? Math.max(0, (q.volume - state.lastVol) * volMul) : 0;
+  const dv = !isCrypto(state.code) && state.lastVol != null && q.volume != null ? Math.max(0, (q.volume - state.lastVol) * volMul) : 0;
   state.lastVol = q.volume;
+  if (isCrypto(state.code) && !step) {
+    const span = { '1d': 86400, '1wk': 604800, '1mo': 28 * 86400 }[P.interval] || 86400;
+    if (q.ts >= last.t + span && P.interval !== '1mo') { loadKline(true); return; }
+    last.c = q.price; last.h = Math.max(last.h, q.price); last.l = Math.min(last.l, q.price); softRender(); updateLegend(state.bars.length - 1); return;
+  }
   const qt = !step && q.tday ? Math.max(q.ts, q.tday) : q.ts; // 期貨夜盤算下一個交易日
   if (!(q.price > 0) || qt < last.t) return;
   const day = (t) => Math.floor((t + state.off) / 86400);
@@ -750,7 +765,7 @@ function sortedCodes() {
   return [...state.pinned.filter((c) => pin.includes(c)), ...codes.filter((c) => !state.pinned.includes(c))];
 }
 function renderWatchTabs() {
-  const base = state.mkt === 'tw' ? [['all', '全部'], ['tse', '上市'], ['otc', '上櫃'], ['etf', 'ETF']] : [['all', '全部'], ['stock', '個股'], ['etf', 'ETF']];
+  const base = state.mkt === 'tw' ? [['all', '全部'], ['tse', '上市'], ['otc', '上櫃'], ['etf', 'ETF']] : state.mkt === 'crypto' ? [['all', '全部']] : [['all', '全部'], ['stock', '個股'], ['etf', 'ETF']];
   const tabs = [...base, ...state.groups.map((g) => [g.id, g.name])];
   if (!tabs.some(([id]) => id === state.filter)) state.filter = 'all';
   $('#watchTabs').innerHTML = tabs.map(([id, n]) => `<button class="chip ${id === state.filter ? 'active' : ''}" data-f="${esc(id)}">${esc(n)}</button>`).join('') + '<button class="chip add" data-addgroup title="新增分組">＋</button>';
@@ -830,7 +845,7 @@ function stockMenu(code, x, y, inWatch) {
   const inList = state.watch.includes(code);
   const items = [
     { label: '設定提醒', icon: '⏰', act: () => editAlert(code) },
-    { label: '交易（模擬）', icon: '⇄', disabled: code === 't00' || isFut(code), act: () => { selectCode(code); switchSideTab('trade'); } },
+    { label: '交易（模擬）', icon: '⇄', disabled: code === 't00' || isFut(code) || isCrypto(code), act: () => { selectCode(code); switchSideTab('trade'); } },
     { label: '編輯備註', icon: '▤', act: () => promptBox('編輯備註', '備註（顯示在清單）', state.notes[code], (v) => { v ? (state.notes[code] = v) : delete state.notes[code]; save('notes'); renderWatch(); renderSide(); }) },
     { label: '個股筆記', icon: '✎', act: () => editMemo(code) },
     'sep',
@@ -942,14 +957,15 @@ function alertsPanel() {
 function renderSide() {
   const c = state.code, q = state.quotes[c], { d, pct } = chgOf(q), k = cls(d), isIdx = c === 't00', tw = isTW(c);
   $('#sideName').textContent = nameOf(c);
-  $('#sideCode').innerHTML = isIdx ? 'TWSE 指數' : tw ? `${c}　${mktOf(c) === 'otc' ? '上櫃' : '上市'}${isEtf(c) ? '・ETF' : ''}` : `${esc(showCode(c))}　${esc(q?.exchange || '')}　${esc(q?.currency || '')}`;
+  const cry = isCrypto(c);
+  $('#sideCode').innerHTML = cry ? `${esc(showCode(c))}/USDT　${q?.source === 'okx' ? 'OKX' : '幣安'}現貨` : isIdx ? 'TWSE 指數' : tw ? `${c}　${mktOf(c) === 'otc' ? '上櫃' : '上市'}${isEtf(c) ? '・ETF' : ''}` : `${esc(showCode(c))}　${esc(q?.exchange || '')}　${esc(q?.currency || '')}`;
   $('#favBtn').style.visibility = isIdx ? 'hidden' : 'visible';
   $('#favBtn').classList.toggle('on', state.watch.includes(c));
   $('#sidePrice').innerHTML = q ? `<span class="big num ${k}">${fmtP(q.price, pxDp(q.price))}</span><span class="chg num ${k}">${d > 0 ? "▲" : d < 0 ? "▼" : ""}${fmtP(Math.abs(d), pxDp(q.price))}　${sign(pct)}${pct.toFixed(2)}%</span>` : '<span class="big num">--</span>';
   const ds = q?.date ? `${q.date.slice(4, 6)}/${q.date.slice(6)}` : '';
   const SESL = { REGULAR: '交易中', PRE: '盤前交易中', POST: '盤後交易中', OVERNIGHT: q?.ext?.night ? '夜盤交易中' : '夜盤時段（到設定填 Alpaca 金鑰可看夜盤）', CLOSED: '已收盤' };
   const fut = isFut(c), futSt = q?.isOpen ? (q.session === 'NIGHT' ? '夜盤交易中' : '日盤交易中') : '已收盤';
-  let st = q ? `${fut ? futSt : !tw && !isIdx && q.session ? SESL[q.session] : isOpenFor(c) ? '交易中' : '已收盤'}　${ds} ${q.time || ''}（${tw || isIdx || fut ? '台北' : '交易所時間'}）${q.source === 'yahoo' && tw ? '　·Yahoo' : ''}` : '';
+  let st = cry && q ? `24 小時交易　${q.time || ''}（台北）${q.source === 'okx' ? '　·OKX' : ''}` : q ? `${fut ? futSt : !tw && !isIdx && q.session ? SESL[q.session] : isOpenFor(c) ? '交易中' : '已收盤'}　${ds} ${q.time || ''}（${tw || isIdx || fut ? '台北' : '交易所時間'}）${q.source === 'yahoo' && tw ? '　·Yahoo' : ''}` : '';
   if (q?.ext) { const ed = q.ext.price - q.price; st += `<div class="${cls(ed)}">${q.ext.label} ${fmtP(q.ext.price)}　${sign(ed)}${fmtP(ed)} (${sign(ed)}${((ed / q.price) * 100).toFixed(2)}%)　${q.ext.time || ''}</div>`; }
   $('#sideStatus').innerHTML = st;
   $('#sideNote').hidden = !state.notes[c] && !state.memos[c];
@@ -958,16 +974,21 @@ function renderSide() {
   const pc = (v) => (v == null || !q?.prev ? '' : cls(v - q.prev));
   const base = [['最高', fmtP(q?.high), pc(q?.high)], ['最低', fmtP(q?.low), pc(q?.low)], ['開盤', fmtP(q?.open), pc(q?.open)], ['昨收', fmtP(q?.prev), '']];
   const ampC = ['振幅', amp != null ? amp.toFixed(2) + '%' : '--', ''];
-  const cells = isIdx ? [...base, ampC]
+  const cells = cry ? [['24h 最高', fmtP(q?.high, pxDp(q?.high)), pc(q?.high)], ['24h 最低', fmtP(q?.low, pxDp(q?.low)), pc(q?.low)], ['24h 前', fmtP(q?.prev, pxDp(q?.prev)), ''],
+      ['成交量', fmtVol(q?.volume), ''], ['成交額', q?.amount != null ? fmtVol(q.amount) + ' U' : '--', ''], ampC]
+    : isIdx ? [...base, ampC]
     : !tw ? [...base, ['成交量', fmtVol(q?.volume), ''], ampC, ['52週高', fmtP(q?.w52h), ''], ['52週低', fmtP(q?.w52l), '']]
     : [...base, ['漲停', fmtP(q?.limitUp), 'up'], ['跌停', fmtP(q?.limitDown), 'down'], ['成交量', q?.volume != null ? fmtVol(q.volume) + '張' : '--', ''], ampC];
   $('#qgrid').innerHTML = cells.map(([a, b, c2]) => `<span class="k">${a}</span><span class="v num ${c2}">${b}</span>`).join('');
-  $('#sideTabs [data-t="inst"]').hidden = !tw;
-  $('#sideTabs [data-t="book"]').hidden = state.mkt !== 'tw';
-  if ((state.sideTab === 'inst' && !tw) || (state.sideTab === 'book' && state.mkt !== 'tw')) switchSideTab(state.mkt === 'tw' ? 'book' : 'trade');
+  const bookOk = state.mkt === 'tw' || state.mkt === 'crypto';
+  $('#sideTabs [data-t="inst"]').hidden = !tw && !cry; $('#sideTabs [data-t="inst"]').textContent = cry ? '合約' : '法人';
+  $('#sideTabs [data-t="book"]').hidden = !bookOk; $('#sideTabs [data-t="book"]').textContent = cry ? '掛單' : '五檔';
+  $('#sideTabs [data-t="trade"]').hidden = cry || PUB;
+  if ((state.sideTab === 'inst' && !tw && !cry) || (state.sideTab === 'book' && !bookOk) || (state.sideTab === 'trade' && cry)) switchSideTab(bookOk ? 'book' : 'trade');
+  else if (state.sideTab === 'inst' && cry && state.derivCode !== c) loadDeriv();
   if (state.sideTab === 'book') renderBook();
   if (state.sideTab === 'trade') { if (!state.ticket.price && q?.price) renderTicket(); else renderTicketInfo(); }
-  $('#topQuote').innerHTML = q ? `<b>${isIdx ? '' : esc(showCode(c)) + ' '}${esc(nameOf(c))}</b><span class="num ${k}">${fmtP(q.price, isFut(c) ? 0 : 2)}</span><span class="num ${k}">${sign(d)}${fmtP(d, isFut(c) ? 0 : 2)}</span><span class="num ${k}">${sign(pct)}${pct.toFixed(2)}%</span>` : `<b>${esc(nameOf(c))}</b>`;
+  $('#topQuote').innerHTML = q ? `<b>${isIdx ? '' : esc(showCode(c)) + ' '}${esc(nameOf(c))}</b><span class="num ${k}">${fmtP(q.price, isFut(c) ? 0 : pxDp(q.price))}</span><span class="num ${k}">${sign(d)}${fmtP(d, isFut(c) ? 0 : pxDp(q.price))}</span><span class="num ${k}">${sign(pct)}${pct.toFixed(2)}%</span>` : `<b>${esc(nameOf(c))}</b>`;
 }
 $('#sideNote').addEventListener('click', () => editMemo(state.code));
 $('#alertBtn').addEventListener('click', () => editAlert(state.code));
@@ -981,8 +1002,10 @@ function renderBook() {
     const basis = b == null ? '' : LANG === 'en'
       ? `<br>Basis vs TAIEX <b class="num ${cls(b)}">${b >= 0 ? '+' : '−'}${fmtP(Math.abs(b), 0)}</b> pts<span class="small muted"> (index ${fmtP(q.spot, 2)}${q.session === 'NIGHT' ? ', last close during the night session' : ''})</span>`
       : `<br>對加權指數 <b class="num ${cls(b)}">${b >= 0 ? '正' : '逆'}價差 ${fmtP(Math.abs(b), 0)}</b> 點<span class="small muted">（現貨 ${fmtP(q.spot, 2)}${q.session === 'NIGHT' ? '，夜盤時是當天收盤' : ''}）</span>`;
-    el.innerHTML = `<div class="empty">${esc(q?.contract || '')}　買 ${fmtP(q?.bid, 0)}／賣 ${fmtP(q?.ask, 0)}${basis}<br><span class="small">完整期貨報價請到「期權」頁</span></div>`; return;
+    const oi = q?.oi != null ? `<br>未平倉 <b class="num">${fmtInt(q.oi)}</b> 口${q.oiDate ? `<span class="small muted">（${q.oiDate.slice(4, 6)}/${q.oiDate.slice(6)} 收盤，期交所公告）</span>` : ''}` : '';
+    el.innerHTML = `<div class="empty">${esc(q?.contract || '')}　買 ${fmtP(q?.bid, 0)}／賣 ${fmtP(q?.ask, 0)}${basis}${oi}<br><span class="small">完整期貨報價請到「期權」頁</span></div>`; return;
   }
+  if (isCrypto(state.code)) { renderCryptoBook(el); return; }
   if (!isTW(state.code)) { el.innerHTML = '<div class="empty">免費資料源沒有美股五檔<br>（需付費 Level 2 行情）</div>'; return; }
   if (!q || (!q.asks?.length && !q.bids?.length)) { el.innerHTML = `<div class="empty">目前沒有五檔資料<br>${q?.source === 'yahoo' ? '（證交所 MIS 暫時連不上，改用 Yahoo 延遲報價，沒有五檔）' : '（盤後或尚未開盤）'}</div>`; return; }
   const mx = Math.max(1, ...[...q.asks, ...q.bids].map((x) => x.v || 0));
@@ -992,7 +1015,53 @@ function renderBook() {
   el.innerHTML = asks.map((x) => row('賣' + (x.i + 1), x, DOWN)).join('') + '<div class="book-sep"></div>' + q.bids.slice(0, 5).map((x, i) => row('買' + (i + 1), x, UP)).join('') +
     `<div class="ratio"><div class="ratio-txt"><span class="up">委買 ${sb.toLocaleString()} (${((sb / tot) * 100).toFixed(0)}%)</span><span class="down">委賣 ${sa.toLocaleString()} (${((sa / tot) * 100).toFixed(0)}%)</span></div><div class="ratio-bar"><div class="b" style="width:${(sb / tot) * 100}%"></div><div class="s" style="width:${(sa / tot) * 100}%"></div></div></div><div class="tnote">點五檔價格可以帶入模擬下單</div>`;
 }
-$('#tabBook').addEventListener('click', (e) => { const r = e.target.closest('[data-px]'); if (!r) return; state.ticket.price = r.dataset.px; state.ticket.type = 'limit'; state.ticket.code = state.code; switchSideTab('trade'); });
+// 幣的掛單簿：買賣各 10 檔，看盤時每 2 秒更新（只抓正在看的那一檔）
+state.cbook = {};
+let bookBusy = false;
+async function refreshBook() {
+  const c = state.code; if (!isCrypto(c) || bookBusy || document.hidden) return; bookBusy = true;
+  try { state.cbook[c] = await api('/api/book?code=' + encodeURIComponent(c)); if (state.code === c && state.sideTab === 'book') renderBook(); } catch {}
+  bookBusy = false;
+}
+function renderCryptoBook(el) {
+  const c = state.code, b = state.cbook[c], q = state.quotes[c];
+  if (!b) { el.innerHTML = '<div class="empty">載入掛單簿…</div>'; refreshBook(); return; }
+  if (!b.asks.length && !b.bids.length) { el.innerHTML = '<div class="empty">目前沒有掛單資料</div>'; return; }
+  const mx = Math.max(1e-12, ...[...b.asks, ...b.bids].map((x) => x.v)), dp = Math.max(2, pxDp(b.asks[0]?.p || b.bids[0]?.p)), vd = (v) => (v >= 1000 ? fmtVol(v) : v.toLocaleString('en-US', { maximumFractionDigits: v >= 1 ? 3 : 6 }));
+  const row = (lv, x, color) => `<div class="book-row"><span class="lv">${lv}</span><span class="p num ${q?.prev ? cls(x.p - q.prev) : ''}">${fmtP(x.p, dp)}</span><span class="v num"><i class="bar" style="width:${(x.v / mx) * 100}%;background:${color}"></i>${vd(x.v)}</span></div>`;
+  const sa = b.asks.reduce((s, x) => s + x.v * x.p, 0), sb = b.bids.reduce((s, x) => s + x.v * x.p, 0), tot = sa + sb || 1;
+  const spread = b.asks[0] && b.bids[0] ? b.asks[0].p - b.bids[0].p : null;
+  el.innerHTML = b.asks.slice(0, 10).map((x, i) => ({ ...x, i })).reverse().map((x) => row('賣' + (x.i + 1), x, DOWN)).join('') +
+    `<div class="book-sep"></div>` + b.bids.slice(0, 10).map((x, i) => row('買' + (i + 1), x, UP)).join('') +
+    `<div class="ratio"><div class="ratio-txt"><span class="up">買方 ${fmtVol(sb)} U (${((sb / tot) * 100).toFixed(0)}%)</span><span class="down">賣方 ${fmtVol(sa)} U (${((sa / tot) * 100).toFixed(0)}%)</span></div><div class="ratio-bar"><div class="b" style="width:${(sb / tot) * 100}%"></div><div class="s" style="width:${(sa / tot) * 100}%"></div></div></div>
+    <div class="tnote">前 10 檔掛單（數量單位：幣）${spread != null ? `　買賣價差 ${fmtP(spread, dp)}` : ''}</div>`;
+}
+// 幣的合約數據（幣安 U 本位永續）：資金費率、未平倉量、多空比
+async function loadDeriv() {
+  const el = $('#tabInst'), c = state.code; state.derivCode = c;
+  el.innerHTML = '<div class="empty">載入合約數據…</div>';
+  let d; try { d = await api('/api/cderiv?code=' + encodeURIComponent(c)); } catch (e) { if (state.code === c) el.innerHTML = `<div class="empty">載入失敗：${esc(e.message)}</div>`; return; }
+  if (state.code !== c || state.sideTab !== 'inst') return;
+  if (d.none) { el.innerHTML = '<div class="empty">這個幣在幣安沒有 U 本位永續合約</div>'; return; }
+  const fr = d.funding != null ? d.funding * 100 : null, left = d.nextFunding ? Math.max(0, d.nextFunding - Date.now() / 1000) : null;
+  const hm = left == null ? '--' : `${Math.floor(left / 3600)} 小時 ${Math.floor((left % 3600) / 60)} 分`;
+  const frAvg = d.fundingHist?.length ? d.fundingHist.reduce((s, x) => s + (x[1] || 0), 0) / d.fundingHist.length * 100 : null;
+  const oi0 = d.oiHist?.[0]?.[1], oi1 = d.oiHist?.at(-1)?.[1], oiChg = oi0 && oi1 ? (oi1 / oi0 - 1) * 100 : null;
+  const bars = (arr, color, base) => { const v = arr.map((x) => x[1]).filter((x) => x != null); if (!v.length) return ''; const lo = base ?? Math.min(...v), hi = Math.max(...v), r = hi - lo || 1;
+    return `<div class="inst-bars">${arr.map((x) => `<div class="col" title="${new Date(x[0] * 1000).toLocaleString('zh-TW', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}：${x[1]?.toLocaleString('en-US', { maximumFractionDigits: 4 })}"><i style="height:${Math.max(3, ((x[1] - lo) / r) * 100)}%;bottom:0;background:${color}"></i></div>`).join('')}</div>`; };
+  const card = (k, v, c2 = '') => `<div class="inst-card"><div class="k">${k}</div><div class="v num ${c2}">${v}</div></div>`;
+  el.innerHTML = `<div class="inst-title">資金費率（每 8 小時結算一次）</div>
+    <div class="inst-cards">${card('目前', fr == null ? '--' : (fr > 0 ? '+' : '') + fr.toFixed(4) + '%', cls(fr || 0))}${card('下次結算', hm)}${card('近 7 天平均', frAvg == null ? '--' : (frAvg > 0 ? '+' : '') + frAvg.toFixed(4) + '%', cls(frAvg || 0))}${card('標記價格', fmtP(d.mark, pxDp(d.mark)))}</div>
+    <div class="tnote" style="text-align:left">正的＝做多的人付錢給做空的人，代表多方比較擁擠；負的相反。</div>
+    <div class="inst-title">未平倉量</div>
+    <div class="inst-cards">${card('合約數', d.oi != null ? fmtVol(d.oi) : '--')}${card('價值', d.oiValue != null ? fmtVol(d.oiValue) + ' U' : '--')}${card('近 7 天', oiChg == null ? '--' : sign(oiChg) + oiChg.toFixed(1) + '%', cls(oiChg || 0))}</div>
+    ${bars(d.oiHist || [], '#6fb6f2')}
+    <div class="inst-title">多空人數比（散戶帳戶）</div>
+    <div class="inst-cards">${card('多空比', d.ls != null ? d.ls.toFixed(2) : '--')}${card('做多帳戶', d.longPct != null ? (d.longPct * 100).toFixed(1) + '%' : '--', 'up')}${card('大戶持倉多空比', d.topLs != null ? d.topLs.toFixed(2) : '--')}</div>
+    ${bars(d.lsHist || [], '#f5a524')}
+    <div class="tnote" style="text-align:left">資料：幣安 U 本位永續合約公開數據，每 4 小時一點、近 7 天；60 秒更新。多空比大於 1＝做多的帳戶比較多，常被當成反向指標，僅供參考。</div>`;
+}
+$('#tabBook').addEventListener('click', (e) => { const r = e.target.closest('[data-px]'); if (!r || isCrypto(state.code)) return; state.ticket.price = r.dataset.px; state.ticket.type = 'limit'; state.ticket.code = state.code; switchSideTab('trade'); });
 
 let instSeq = 0;
 async function loadInst() {
@@ -1040,7 +1109,7 @@ function switchSideTab(t) {
   state.sideTab = t;
   $$('#sideTabs button').forEach((x) => x.classList.toggle('active', x.dataset.t === t));
   ['Book', 'Inst', 'Trade'].forEach((n) => ($('#tab' + n).hidden = t !== n.toLowerCase()));
-  if (t === 'inst') loadInst(); if (t === 'book') renderBook(); if (t === 'trade') renderTicket();
+  if (t === 'inst') (isCrypto(state.code) ? loadDeriv() : loadInst()); if (t === 'book') renderBook(); if (t === 'trade') renderTicket();
 }
 $('#sideTabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) switchSideTab(b.dataset.t); });
 
@@ -1105,6 +1174,7 @@ async function loadPaper() {
 /* ---------- 頁面切換 ---------- */
 const PAGES = {}; // pages.js 註冊：{ load(), render?(), tick?() }
 function setView(v) {
+  if (state.mkt === 'crypto' && CRYPTO_NO_VIEW.includes(v)) v = 'market';
   state.view = v;
   $$('#nav [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   ['Chart', 'Market', 'Macro', 'Rank', 'Options', 'News', 'Calendar', 'Paper', 'Holdings', 'Heatmap', 'Screener', 'Strategy', 'Multi', 'Ai'].forEach((n) => ($('#view' + n).hidden = n.toLowerCase() !== v));
@@ -1199,11 +1269,12 @@ function renderFoot() {
     const code = el.dataset.code, q = state.quotes[code], { d, pct } = chgOf(q), k = cls(d), fx = code.startsWith('FX.');
     el.innerHTML = q ? `<b>${FOOT_NAMES[code]}</b><span class="num ${k}">${fmtP(q.price, fx ? 3 : code === 'FUT.TXF' ? 0 : 2)} ${fx ? '' : (d >= 0 ? '▲' : '▼') + fmtP(Math.abs(d), code === 'FUT.TXF' ? 0 : 2) + ' '}${sign(pct)}${pct.toFixed(2)}%</span>` : `<b>${FOOT_NAMES[code]}</b>--`;
   });
-  const us = state.mkt === 'us', ses = us ? (Object.values(state.quotes).find((q) => isUS(q.code || '') && !q.code.includes('^'))?.session || 'CLOSED') : (twOpen() ? 'REGULAR' : 'CLOSED');
+  const us = state.mkt === 'us', ses = state.mkt === 'crypto' ? 'REGULAR' : us ? (Object.values(state.quotes).find((q) => isUS(q.code || '') && !q.code.includes('^'))?.session || 'CLOSED') : (twOpen() ? 'REGULAR' : 'CLOSED');
   const SES = { REGULAR: '交易中', PRE: '盤前交易', POST: '盤後交易', OVERNIGHT: '夜盤時段', CLOSED: '收盤' };
   $$('[data-mkt-toggle]').forEach((el) => el.classList.toggle('live', ses === 'REGULAR')); // 交易中時滑塊上亮呼吸燈
-  $('#mktStat').innerHTML = `<i class="${ses === 'REGULAR' ? 'open' : ses === 'PRE' || ses === 'POST' ? 'ext' : ''}"></i>${us ? '美股' : '台股'}${SES[ses]}`;
-  $('#srcNote').textContent = Object.values(state.quotes).some((q) => q.source === 'yahoo' && isTW(q.code || '')) ? '⚠ 證交所 MIS 暫時連不上，台股報價改用 Yahoo（約延遲 20 分鐘）' : '';
+  $('#mktStat').innerHTML = `<i class="${ses === 'REGULAR' ? 'open' : ses === 'PRE' || ses === 'POST' ? 'ext' : ''}"></i>${state.mkt === 'crypto' ? '加密 24 小時交易' : (us ? '美股' : '台股') + SES[ses]}`;
+  $('#srcNote').textContent = Object.values(state.quotes).some((q) => q.source === 'yahoo' && isTW(q.code || '')) ? '⚠ 證交所 MIS 暫時連不上，台股報價改用 Yahoo（約延遲 20 分鐘）'
+    : state.mkt === 'crypto' && Object.values(state.quotes).some((q) => q.source === 'okx') ? '⚠ 幣安暫時連不上，加密報價改用 OKX' : '';
 }
 $('#foot').addEventListener('click', (e) => {
   const el = e.target.closest('.foot-idx'); if (!el) return; const c = el.dataset.code;
@@ -1228,21 +1299,24 @@ function searchTW(qs) {
 // 指數與期貨：打「台指」「大盤」「TX」也找得到
 const IDX_SEARCH = [{ code: 't00', name: '加權指數', k: '加權指數 台指 大盤 taiex twii t00', mkt: 'idx' }, { code: 'o00', name: '櫃買指數', k: '櫃買指數 otc o00', mkt: 'idx' },
   { code: 'FUT.TXF', name: '台指期近月', k: '台指期近月 台指期 大台 txf tx wtx', mkt: 'fut' }, { code: 'FUT.MXF', name: '小台指近月', k: '小台指近月 小台指 小台 mxf mtx', mkt: 'fut' },
-  { code: 'FUT.TMF', name: '微台指近月', k: '微台指近月 微台指 微台 微型台指 tmf', mkt: 'fut' }];
+  { code: 'FUT.TMF', name: '微台指近月', k: '微台指近月 微台指 微台 微型台指 tmf', mkt: 'fut' },
+  { code: 'FUT.TXF2', name: '台指期次月', k: '台指期次月 台指次月 大台次月 txf2 tx2 次月', mkt: 'fut' }, { code: 'FUT.MXF2', name: '小台指次月', k: '小台指次月 小台次月 mxf2 mtx2 次月', mkt: 'fut' },
+  { code: 'FUT.TMF2', name: '微台指次月', k: '微台指次月 微台次月 tmf2 次月', mkt: 'fut' }];
 function searchIdx(qs) { qs = qs.trim().toLowerCase(); return qs ? IDX_SEARCH.filter((s) => s.k.includes(qs)) : []; }
 // 本機中文名稱表（美股＋其他股市），打中文立刻有結果，不用等 Yahoo
 function searchZh(qs) {
   qs = qs.trim().toLowerCase(); if (!qs) return [];
   const out = [];
   for (const [c, n] of Object.entries(ZH_NAME)) {
-    if (!(isUS(c) || isGL(c))) continue;
+    const cm = state.mkt === 'crypto' && /^Y\.([A-Z0-9]+)-USD$/.exec(c); // 加密市場：中文幣名（比特幣）對到幣安交易對
+    if (!(isUS(c) || isGL(c) || cm)) continue;
     const nl = n.toLowerCase(), cl = showCode(c).toLowerCase();
-    if (nl.includes(qs) || cl.startsWith(qs)) out.push({ code: c, name: n, mkt: isUS(c) ? 'us' : 'gl', ex: isUS(c) ? '美股' : regionOf(c), r: (nl.startsWith(qs) || cl === qs ? 0 : 1) });
+    if (nl.includes(qs) || cl.startsWith(qs)) out.push(cm ? { code: `C.${cm[1]}USDT`, name: n, mkt: 'crypto', ex: '加密', r: (nl.startsWith(qs) || cl === qs ? 0 : 1) } : { code: c, name: n, mkt: isUS(c) ? 'us' : 'gl', ex: isUS(c) ? '美股' : regionOf(c), r: (nl.startsWith(qs) || cl === qs ? 0 : 1) });
   }
   return out.sort((x, y) => x.r - y.r || x.name.length - y.name.length).slice(0, 12);
 }
 function mergeResults(...lists) { const seen = new Set(), out = []; lists.flat().forEach((s) => { if (s && !seen.has(s.code)) { seen.add(s.code); out.push(s); } }); return out.slice(0, 24); }
-const mktLabel = (s) => (s.mkt === 'idx' ? '指數' : s.mkt === 'fut' ? '期貨' : s.mkt === 'us' ? s.ex || '美股' : s.mkt === 'gl' ? s.ex || '國際' : s.mkt === 'otc' ? '上櫃' : '上市');
+const mktLabel = (s) => (s.mkt === 'crypto' ? '加密' : s.mkt === 'idx' ? '指數' : s.mkt === 'fut' ? '期貨' : s.mkt === 'us' ? s.ex || '美股' : s.mkt === 'gl' ? s.ex || '國際' : s.mkt === 'otc' ? '上櫃' : '上市');
 function renderDrop() {
   const dr = $('#searchDrop'), v = $('#searchInput').value.trim();
   if (!v) { dr.classList.remove('open'); return; }
@@ -1253,7 +1327,7 @@ function renderDrop() {
 // 一個搜尋框查全部市場：台股清單、中文名稱表先出，再補上 Yahoo（美股與日韓港歐等）的結果
 $('#searchInput').addEventListener('input', (e) => {
   const v = e.target.value.trim(), seq = ++searchSeq; clearTimeout(usTimer);
-  const tw = mergeResults(searchIdx(v), searchTW(v)), zh = searchZh(v), local = state.mkt === 'tw' ? mergeResults(tw, zh) : mergeResults(zh, tw);
+  const tw = mergeResults(searchIdx(v), searchTW(v)), zh = searchZh(v), local = state.mkt === 'tw' ? mergeResults(tw, zh) : state.mkt === 'crypto' ? mergeResults(zh) : mergeResults(zh, tw);
   results = local; hl = 0;
   const remote = v && /[a-z0-9]/i.test(v);
   searchMsg = remote ? '搜尋其他市場中…' : ''; renderDrop();
@@ -1262,7 +1336,7 @@ $('#searchInput').addEventListener('input', (e) => {
     let r = [], err = false;
     try { r = await api('/api/search?q=' + encodeURIComponent(v)); } catch { err = true; }
     if (seq !== searchSeq) return;
-    results = state.mkt === 'tw' ? mergeResults(tw, zh, r) : mergeResults(zh, r, tw);
+    results = state.mkt === 'tw' ? mergeResults(tw, zh, r) : state.mkt === 'crypto' ? mergeResults(r.filter((x) => x.mkt === 'crypto'), zh, r, tw) : mergeResults(zh, r, tw);
     searchMsg = err ? (results.length ? '其他市場暫時查不到，請稍後再試' : '搜尋失敗，請稍後再試') : '';
     renderDrop();
   }, 220);
@@ -1272,7 +1346,7 @@ $('#searchInput').addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowUp') { hl = Math.max(hl - 1, 0); renderDrop(); e.preventDefault(); }
   else if (e.key === 'Enter') {
     const v = e.target.value.trim(); let s = results[hl];
-    if (!s && /^[a-z0-9\-]{1,10}\.[a-z]{1,3}$/i.test(v)) s = { code: 'G.' + v.toUpperCase() }; else if (!s && /^\d{4,6}[A-Z]?$/i.test(v)) s = { code: v.toUpperCase() }; else if (!s && /^[a-z.\-]{1,6}$/i.test(v)) s = { code: 'US.' + v.toUpperCase() };
+    if (!s && /^[a-z0-9\-]{1,10}\.[a-z]{1,3}$/i.test(v)) s = { code: 'G.' + v.toUpperCase() }; else if (!s && /^\d{4,6}[A-Z]?$/i.test(v)) s = { code: v.toUpperCase() }; else if (!s && state.mkt === 'crypto' && /^[a-z0-9]{2,12}$/i.test(v)) s = { code: 'C.' + v.toUpperCase().replace(/USDT$/, '') + 'USDT' }; else if (!s && /^[a-z.\-]{1,6}$/i.test(v)) s = { code: 'US.' + v.toUpperCase() };
     if (s) { rememberName(s.code, s.name); selectCode(s.code); setView('chart'); closeDrop(); }
   } else if (e.key === 'Escape') closeDrop();
 });
@@ -1348,7 +1422,7 @@ async function refreshQuotes() {
   if (quoteBusy) { quotePending = true; return; } // 進行中就排一次補抓（例如切換市場時）
   quoteBusy = true;
   const pos = state.paper ? Object.keys(state.paper.positions) : [], pend = state.paper ? state.paper.orders.filter((o) => o.status === 'pending').map((o) => o.code) : [];
-  const mine = (c) => ccyOf(c) === (state.mkt === 'tw' ? 'TWD' : 'USD');
+  const mine = (c) => (state.mkt === 'crypto' ? isCrypto(c) : !isCrypto(c) && ccyOf(c) === (state.mkt === 'tw' ? 'TWD' : 'USD'));
   const codes = [...new Set([...state.watch, state.code, ...pos.filter(mine), ...pend.filter(mine), ...Object.keys(state.alerts).filter(mine), ...FOOT_BY[state.mkt]])];
   try {
     const [q] = await Promise.all([api('/api/quote?codes=' + codes.map(encodeURIComponent).join(',')), state.mkt === 'tw' ? refreshFutures() : null]);
@@ -1365,6 +1439,7 @@ function selectCode(code) {
   draw.setTool('cursor'); draw.setItems(store.get('tw.draw.' + code, []));
   renderWatch(); renderSide(); loadKline(); refreshQuotes();
   if (state.sideTab === 'inst' && isTW(code)) loadInst(); if (state.sideTab === 'trade') renderTicket();
+  if (isCrypto(code) && state.sideTab === 'book') refreshBook();
 }
 // 市場切換：單一按鈕，外框有一道緩慢繞行的細光，切換時代號亂碼解碼＋掃描線
 function renderMktSwitch() {
@@ -1372,12 +1447,13 @@ function renderMktSwitch() {
   $$('[data-mkt-toggle]').forEach((el) => {
     const live = el.classList.contains('live');
     el.className = `mkt-btn ${m}${el.id === 'mktSwitchM' ? ' m-mkt' : ''}${live ? ' live' : ''}`;
-    el.innerHTML = `<span class="mx"><span class="mx-ring"></span><span class="mx-core"><span class="mx-code">${m === 'tw' ? 'TW' : 'US'}</span></span><span class="mx-scan"></span><i class="mx-live"></i></span>${el.id === 'mktSwitch' ? `<span class="mx-sub">${m === 'tw' ? '台股' : '美股'}</span>` : ''}`;
-    el.title = `目前是${m === 'tw' ? '台股' : '美股'}，點一下切換到${m === 'tw' ? '美股' : '台股'}`;
+    const nx = MKTS[(MKTS.indexOf(m) + 1) % MKTS.length];
+    el.innerHTML = `<span class="mx"><span class="mx-ring"></span><span class="mx-core"><span class="mx-code">${MKT_TAG[m]}</span></span><span class="mx-scan"></span><i class="mx-live"></i></span>${el.id === 'mktSwitch' ? `<span class="mx-sub">${MKT_NAME[m]}</span>` : ''}`;
+    el.title = `目前是${MKT_NAME[m]}，點一下切換到${MKT_NAME[nx]}（台股 → 美股 → 加密）`;
     el.setAttribute('aria-label', el.title);
   });
   document.body.dataset.mkt = m;
-  $('#searchInput').placeholder = m === 'tw' ? '搜尋全球股票：2330、台積電、三星' : '搜尋全球股票：AAPL、輝達、豐田';
+  $('#searchInput').placeholder = m === 'tw' ? '搜尋全球股票：2330、台積電、三星' : m === 'crypto' ? '搜尋加密貨幣：BTC、SOL、比特幣' : '搜尋全球股票：AAPL、輝達、豐田';
 }
 function switchMarket(m) {
   if (m === state.mkt) return;
@@ -1386,13 +1462,13 @@ function switchMarket(m) {
   state.code = store.get('tw.code.' + m, DEFAULT_CODE[m]); state.ticket.code = null; state.bars = [];
   draw.setTool('cursor'); draw.setItems(store.get('tw.draw.' + state.code, []));
   renderMktSwitch(); renderWatchTabs(); renderWatch(); renderSide(); renderFoot();
-  if (state.sideTab === 'book' && m !== 'tw') switchSideTab('trade'); else if (state.sideTab === 'trade') renderTicket();
+  if (state.sideTab === 'book' && m === 'us') switchSideTab('trade'); else if (state.sideTab === 'trade' && m === 'crypto') switchSideTab('book'); else if (state.sideTab === 'trade') renderTicket();
   loadKline(); refreshQuotes(); refreshSparks();
   setView(state.view);
-  toast(`已切換到${m === 'tw' ? '台股' : '美股'}`);
+  toast(`已切換到${MKT_NAME[m]}`);
 }
 function mktScramble() {
-  const CH = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789#%&$', want = state.mkt === 'tw' ? 'TW' : 'US';
+  const CH = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789#%&$', want = MKT_TAG[state.mkt];
   $$('[data-mkt-toggle]').forEach((el) => {
     el.classList.remove('switching'); void el.offsetWidth; el.classList.add('switching');
     clearTimeout(el._sw); el._sw = setTimeout(() => el.classList.remove('switching'), 700);
@@ -1404,7 +1480,7 @@ function mktScramble() {
     }, 38);
   });
 }
-$$('[data-mkt-toggle]').forEach((el) => el.addEventListener('click', () => { switchMarket(state.mkt === 'tw' ? 'us' : 'tw'); mktScramble(); }));
+$$('[data-mkt-toggle]').forEach((el) => el.addEventListener('click', () => { switchMarket(MKTS[(MKTS.indexOf(state.mkt) + 1) % MKTS.length]); mktScramble(); }));
 
 function appInit() {
   applyTheme(); renderMktSwitch();
@@ -1415,11 +1491,11 @@ function appInit() {
   api('/api/list').then((l) => { state.list = l; l.forEach((s) => (state.listMap[s.code] = s)); renderWatch(); renderSide(); refreshQuotes(); }).catch(() => {});
   // 網址參數：#view=heatmap&mkt=us&code=2330（方便分享與截圖）
   const hp = new URLSearchParams(location.hash.slice(1));
-  if (hp.get('mkt') && hp.get('mkt') !== state.mkt) switchMarket(hp.get('mkt'));
+  if (MKTS.includes(hp.get('mkt')) && hp.get('mkt') !== state.mkt) switchMarket(hp.get('mkt'));
   // #watch=US.GOOGL,US.NVDA,Y.BTC-USD：用網址一次換掉目前市場的自選清單（會先詢問）
   if (hp.get('watch')) {
     const list = [...new Set(hp.get('watch').split(',').map((c) => c.trim()).filter(Boolean))];
-    if (list.length && confirm(`要把${state.mkt === 'tw' ? '台股' : '美股'}自選清單換成這 ${list.length} 檔嗎？
+    if (list.length && confirm(`要把${MKT_NAME[state.mkt]}自選清單換成這 ${list.length} 檔嗎？
 ${list.map(showCode).join('、')}`)) {
       state.watch = list; save('watch'); renderWatch(); renderSide(); refreshQuotes(); refreshSparks();
     }
@@ -1430,10 +1506,11 @@ ${list.map(showCode).join('、')}`)) {
   if (hp.get('view')) setTimeout(() => setView(hp.get('view')), 300);
   let sec = 0;
   setInterval(() => {
-    sec += 1; const open = (state.mkt === 'tw' ? twOpen() : usActive()), every = state.settings.refresh || 5;
+    sec += 1; const open = (state.mkt === 'crypto' ? true : state.mkt === 'tw' ? twOpen() : usActive()), every = state.settings.refresh || 5;
     if ((open && sec % every === 0) || sec % 60 === 0) refreshQuotes();
-    // 美股：正在看的這一檔另外每 2 秒更新（台股證交所 MIS 本身約 5 秒更新一次，不用更快）
-    else if (open && state.mkt === 'us' && sec % 2 === 0) refreshCurrent();
+    // 美股、加密：正在看的這一檔另外每 2 秒更新（台股證交所 MIS 本身約 5 秒更新一次，不用更快）
+    else if (open && state.mkt !== 'tw' && sec % 2 === 0) refreshCurrent();
+    if (sec % 2 === 0 && isCrypto(state.code) && state.sideTab === 'book' && state.view === 'chart') refreshBook();
     if (sec % 5) return;
     if (open && sec % 60 === 0 && state.view === 'chart' && INTRADAY_LIVE.has(state.period)) loadKline(true);
     if (sec % (open ? 120 : 600) === 0) refreshSparks();
@@ -1491,7 +1568,7 @@ $('#chartFsBtn').addEventListener('click', () => toggleFullscreen($('#viewChart'
 // 拿不到昨收才退回內建模式。主圖與多圖共用同一個設定
 state.pctAxis = store.get('tw.pctAxis', false);
 function applyChartPct(chart, base, last) {
-  const on = state.pctAxis && base > 0, dp = last != null && pxDp(last) === 0 ? 0 : 2; // 圖表套件不能把格式函式設回「無」，關掉時換成一般價格格式
+  const on = state.pctAxis && base > 0, dp = last != null ? pxDp(last) : 2; // 圖表套件不能把格式函式設回「無」，關掉時換成一般價格格式
   chart.applyOptions({ localization: { priceFormatter: on ? (p) => { const v = (p / base - 1) * 100; return (v > 0.0005 ? '+' : '') + v.toFixed(2) + '%'; } : (p) => p.toFixed(dp) } });
   chart.priceScale('right').applyOptions({ mode: state.pctAxis && !on ? LightweightCharts.PriceScaleMode.Percentage : LightweightCharts.PriceScaleMode.Normal });
 }

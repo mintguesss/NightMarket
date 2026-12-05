@@ -4,7 +4,7 @@ const nmCell = (c, n) => `<span class="nm"><b>${esc(n || nameOf(c))}</b><small>$
 /* ---------- 市場 ---------- */
 const MARKET_SECTIONS = {
   tw: [
-    ['台股大盤', [['t00', '加權指數'], ['o00', '櫃買指數'], ['FUT.TXF', '台指期近月'], ['FUT.MXF', '小台指近月'], ['FUT.TMF', '微台指近月'], ['0050', '元大台灣50'], ['00631L', '台灣50正2']]],
+    ['台股大盤', [['t00', '加權指數'], ['o00', '櫃買指數'], ['FUT.TXF', '台指期近月'], ['FUT.MXF', '小台指近月'], ['FUT.TMF', '微台指近月'], ['FUT.TXF2', '台指期次月'], ['0050', '元大台灣50'], ['00631L', '台灣50正2']]],
     ['權值股', [['2330', '台積電'], ['2317', '鴻海'], ['2454', '聯發科'], ['2308', '台達電'], ['2382', '廣達'], ['2881', '富邦金']]],
     ['亞洲股市', [['Y.^N225', '日經225'], ['Y.^KS11', '韓國綜合'], ['Y.^KQ11', '韓國KOSDAQ'], ['Y.^HSI', '恆生指數'], ['Y.000001.SS', '上證指數'], ['Y.399001.SZ', '深證成指'], ['Y.^STI', '新加坡海峽'], ['Y.^BSESN', '印度Sensex'], ['Y.^AXJO', '澳洲200']]],
     ['亞洲熱門股', [['G.005930.KS', '三星電子'], ['G.000660.KS', 'SK海力士'], ['G.8035.T', '東京威力科創'], ['G.6857.T', '愛德萬測試'], ['G.7203.T', '豐田汽車'], ['G.9984.T', '軟銀集團'], ['G.0700.HK', '騰訊'], ['G.1810.HK', '小米'], ['G.0981.HK', '中芯國際']]],
@@ -18,6 +18,11 @@ const MARKET_SECTIONS = {
     ['歐洲・全球股市', [['Y.^FTSE', '英國富時100'], ['Y.^GDAXI', '德國DAX'], ['Y.^FCHI', '法國CAC40'], ['Y.^STOXX50E', '歐洲斯托克50'], ['Y.^N225', '日經225'], ['Y.^KS11', '韓國綜合'], ['Y.^HSI', '恆生指數'], ['Y.^GSPTSE', '加拿大TSX']]],
     ['全球熱門股', [['G.ASML.AS', '艾司摩爾'], ['G.SAP.DE', '思愛普'], ['G.NOVO-B.CO', '諾和諾德'], ['G.MC.PA', '路威酩軒'], ['G.AZN.L', '阿斯特捷利康'], ['G.005930.KS', '三星電子'], ['G.000660.KS', 'SK海力士'], ['G.7203.T', '豐田汽車'], ['G.0700.HK', '騰訊']]],
     ['商品・加密貨幣', [['Y.CL=F', '原油'], ['Y.GC=F', '黃金'], ['Y.SI=F', '白銀'], ['Y.HG=F', '銅'], ['Y.BTC-USD', '比特幣'], ['Y.ETH-USD', '以太幣']]],
+  ],
+  crypto: [
+    ['主流幣', [['C.BTCUSDT', '比特幣'], ['C.ETHUSDT', '以太幣'], ['C.BNBUSDT', 'BNB'], ['C.SOLUSDT', 'Solana'], ['C.XRPUSDT', 'XRP'], ['C.DOGEUSDT', '狗狗幣'], ['C.ADAUSDT', 'Cardano'], ['C.TRXUSDT', '波場']]],
+    ['熱門公鏈・應用', [['C.LINKUSDT', 'Chainlink'], ['C.AVAXUSDT', 'Avalanche'], ['C.SUIUSDT', 'Sui'], ['C.TONUSDT', 'Toncoin'], ['C.DOTUSDT', 'Polkadot'], ['C.LTCUSDT', '萊特幣'], ['C.BCHUSDT', '比特幣現金'], ['C.NEARUSDT', 'NEAR'], ['C.APTUSDT', 'Aptos'], ['C.UNIUSDT', 'Uniswap']]],
+    ['迷因幣', [['C.SHIBUSDT', '柴犬幣'], ['C.PEPEUSDT', 'PEPE'], ['C.BONKUSDT', 'BONK'], ['C.WIFUSDT', 'dogwifhat'], ['C.FLOKIUSDT', 'FLOKI']]],
   ],
 };
 PAGES.market = {
@@ -39,7 +44,9 @@ PAGES.market = {
       const q = state.quotes[c], { d, pct } = chgOf(q), k = cls(d), fx = c.includes('=X') || c.startsWith('FX.'), dp = fx ? 4 : c.startsWith('FUT.') ? 0 : pxDp(q?.price);
       return `<div class="card ${c === 'o00' ? '' : 'click'}" data-code="${esc(c)}"><div class="k"><span>${esc(n)}</span><span>${esc(showCode(c).replace('FUT.', ''))}</span></div>
         <div class="v num ${k}">${fmtP(q?.price, dp)}</div><div class="s num ${k}">${q ? `${sign(d)}${fmtP(d, dp)}　${sign(pct)}${pct.toFixed(2)}%` : '--'}</div><canvas></canvas></div>`;
-    }).join('')}</div>`).join('') + '<div class="hint" style="padding:16px">期貨、商品、加密貨幣與其他國家股市為 Yahoo Finance 資料，多數延遲 15–20 分鐘。點卡片可看走勢，加入自選後台股、美股清單都能放。</div>';
+    }).join('')}</div>`).join('') + (state.mkt === 'crypto'
+      ? '<div class="hint" style="padding:16px">加密貨幣是幣安現貨 USDT 交易對的即時報價（幣安連不上時改用 OKX），24 小時不休市，漲跌是跟 24 小時前比。成交額前 100 名在「排行」頁，資金費率、未平倉量、多空比在看盤頁右側的「合約」分頁。</div>'
+      : '<div class="hint" style="padding:16px">期貨、商品、加密貨幣與其他國家股市為 Yahoo Finance 資料，多數延遲 15–20 分鐘。點卡片可看走勢，加入自選後台股、美股清單都能放。</div>');
     $$('#marketBody .card').forEach((el) => { const cv = el.querySelector('canvas'); if (state.sparks[el.dataset.code]) drawSpark(cv, state.sparks[el.dataset.code], 80, 32, el.dataset.code); });
   },
 };
@@ -59,10 +66,11 @@ PAGES.rank = {
     if (state.view !== 'rank' || state.mkt !== m) return;
     const d = rankState.data[key].d, rows = d[rankState.type] || [], tw = m === 'tw';
     rows.forEach((r) => rememberName(r.code, r.name));
-    $('#rankUpd').textContent = `${tw ? '上市＋上櫃' : '美股'}　更新於 ${new Date(d.updated * 1000).toTimeString().slice(0, 8)}`;
-    $('#rankBody').innerHTML = rows.length ? `<table class="tbl"><thead><tr><th class="l rk">#</th><th class="l">名稱</th><th>成交價</th><th>漲跌幅</th><th>漲跌</th><th>成交量${tw ? '(張)' : '(股)'}</th><th>成交值${tw ? '(台幣)' : '(美元)'}</th><th></th></tr></thead><tbody>
-      ${rows.map((r, i) => `<tr data-code="${esc(r.code)}"><td class="l rk">${i + 1}</td><td class="l">${nmCell(r.code, r.name)}${tw && r.mkt === 'otc' ? '<span class="tag tw">櫃</span>' : ''}${r.limitUp ? '<span class="tag buy">漲停</span>' : ''}${r.limitDown ? '<span class="tag sell">跌停</span>' : ''}</td>
-        <td class="num ${cls(r.chg)}">${fmtP(r.price)}</td><td class="num ${cls(r.chg)}">${sign(r.pct)}${r.pct.toFixed(2)}%</td><td class="num ${cls(r.chg)}">${sign(r.chg)}${fmtP(r.chg)}</td>
+    const cry = m === 'crypto';
+    $('#rankUpd').textContent = `${tw ? '上市＋上櫃' : cry ? '幣安 USDT 交易對・24 小時・成交額前 300 名中排序' : '美股'}　更新於 ${new Date(d.updated * 1000).toTimeString().slice(0, 8)}`;
+    $('#rankBody').innerHTML = rows.length ? `<table class="tbl"><thead><tr><th class="l rk">#</th><th class="l">名稱</th><th>成交價</th><th>漲跌幅</th><th>漲跌</th><th>成交量${tw ? '(張)' : cry ? '(幣)' : '(股)'}</th><th>成交值${tw ? '(台幣)' : cry ? '(USDT)' : '(美元)'}</th><th></th></tr></thead><tbody>
+      ${rows.map((r, i) => `<tr data-code="${esc(r.code)}"><td class="l rk">${i + 1}</td><td class="l">${nmCell(r.code, cry ? null : r.name)}${tw && r.mkt === 'otc' ? '<span class="tag tw">櫃</span>' : ''}${r.limitUp ? '<span class="tag buy">漲停</span>' : ''}${r.limitDown ? '<span class="tag sell">跌停</span>' : ''}</td>
+        <td class="num ${cls(r.chg)}">${fmtP(r.price, pxDp(r.price))}</td><td class="num ${cls(r.chg)}">${sign(r.pct)}${r.pct.toFixed(2)}%</td><td class="num ${cls(r.chg)}">${sign(r.chg)}${fmtP(r.chg, pxDp(r.price))}</td>
         <td class="num">${fmtVol(r.volume)}</td><td class="num">${fmtVol(r.value)}</td><td><button class="act" data-add="${esc(r.code)}">${state.watch.includes(r.code) ? '♥ 已自選' : '+ 自選'}</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">沒有資料</div>';
   },
   tick() { this.load(); },

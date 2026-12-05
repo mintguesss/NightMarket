@@ -372,6 +372,8 @@ def fee_model(code, mkt):
     if mkt == "tw":
         etf = code.startswith("0")
         return lambda amt: max(20.0, round(amt * 0.001425)), lambda amt: max(20.0, round(amt * 0.001425)) + round(amt * (0.001 if etf else 0.003))
+    if mkt == "crypto" or code.startswith("C."):  # 幣安現貨手續費買賣各 0.1%
+        return lambda amt: amt * 0.001, lambda amt: amt * 0.001
     return lambda amt: 0.0, lambda amt: 0.0
 
 
@@ -463,7 +465,8 @@ def metrics(equity, trades, capital, bench=None):
     loss = [t for t in closed if t["pnl"] <= 0]
     gw, gl = sum(t["pnl"] for t in wins), -sum(t["pnl"] for t in loss)
     m = {"total_return": total * 100, "cagr": ((vals[-1] / capital) ** (1 / years) - 1) * 100 if vals[-1] > 0 else -100,
-         "max_drawdown": mdd * 100, "sharpe": (mean / sd * math.sqrt(252)) if sd else 0, "trades": len(closed),
+         # 年化用實際每年幾根 K 棒：股票約 252、加密 365（不休市）
+         "max_drawdown": mdd * 100, "sharpe": (mean / sd * math.sqrt(min(366, max(200, len(rets) / years)))) if sd else 0, "trades": len(closed),
          "win_rate": len(wins) / len(closed) * 100 if closed else 0, "profit_factor": (gw / gl) if gl else (None if not gw else 999),
          "avg_trade": sum(t["ret"] for t in closed) / len(closed) if closed else 0,
          "avg_days": sum(t["days"] for t in closed) / len(closed) if closed else 0, "final": vals[-1], "years": years}
@@ -478,7 +481,7 @@ def backtest(strat, data, capital=1_000_000, bench=None):
     if not codes:
         return {"error": "沒有可回測的資料"}
     per = capital / len(codes)
-    results, all_trades, by_t, bench_t = [], [], {}, {}
+    results, all_trades, eqs = [], [], []
     for code in codes:
         r = backtest_one(code, data[code], strat, per, bench)
         bh = data[code][0]["c"]
@@ -486,18 +489,18 @@ def backtest(strat, data, capital=1_000_000, bench=None):
         r["metrics"] = metrics(r["equity"], r["trades"], per, b_eq)
         results.append({"code": code, "metrics": r["metrics"], "trades": len([t for t in r["trades"] if not t.get("open")])})
         all_trades += r["trades"]
-        for (t, v), (_, bv) in zip(r["equity"], b_eq):
-            d = t // 86400
-            by_t[d] = by_t.get(d, 0) + v
-            bench_t[d] = bench_t.get(d, 0) + bv
-    # 只保留所有股票都有資料的日期，避免開頭缺資料造成跳動
-    counts = {}
-    for code in codes:
-        for b in data[code]:
-            counts[b["t"] // 86400] = counts.get(b["t"] // 86400, 0) + 1
-    days = sorted(d for d in by_t if counts.get(d) == len(codes))
-    equity = [[d * 86400, by_t[d]] for d in days]
-    bench = [[d * 86400, bench_t[d]] for d in days]
+        eqs.append(({t // 86400: v for t, v in r["equity"]}, {t // 86400: bv for (t, _), (_, bv) in zip(r["equity"], b_eq)}))
+    # 合併成整個組合：還沒上市（沒有資料）的那幾天，分到的錢當現金放著；資料結束後維持最後的價值。
+    # 以前只留「每一檔都有資料」的日子，組合裡有一檔新上市，整段回測就被截到只剩那幾週，報酬率也會算錯。
+    days = sorted({d for e, _ in eqs for d in e})
+    equity, bench = [], []
+    last = [[per, per] for _ in eqs]
+    for d in days:
+        for k, (e, be) in enumerate(eqs):
+            if d in e:
+                last[k] = [e[d], be.get(d, last[k][1])]
+        equity.append([d * 86400, sum(x[0] for x in last)])
+        bench.append([d * 86400, sum(x[1] for x in last)])
     all_trades.sort(key=lambda t: t["exit_t"], reverse=True)
     return {"equity": equity, "bench": bench, "metrics": metrics(equity, all_trades, capital, bench),
             "per_code": results, "trades": all_trades[:500], "capital": capital}

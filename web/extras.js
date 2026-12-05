@@ -108,7 +108,7 @@ const holdCcy = (c) => {
   if (isTW(c)) return 'TWD';
   if (isUS(c)) return 'USD';
   const cur = state.quotes[c]?.currency || 'USD';
-  return cur === 'GBp' ? 'GBP' : cur === 'ILA' ? 'ILS' : cur;
+  return cur === 'GBp' ? 'GBP' : cur === 'ILA' ? 'ILS' : cur === 'USDT' ? 'USD' : cur; // USDT 當美元換算
 };
 const holdPx = (c) => { const q = state.quotes[c]; if (!q?.price) return null; return q.currency === 'GBp' || q.currency === 'ILA' ? q.price / 100 : q.price; };
 const fxCode = (cur) => (cur === 'USD' ? 'FX.USDTWD' : `Y.${cur}TWD=X`);
@@ -116,7 +116,8 @@ const fxRate = (cur) => (cur === 'TWD' ? 1 : state.quotes[fxCode(cur)]?.price ||
 function normCode(s) {
   s = String(s || '').trim().toUpperCase();
   if (!s) return '';
-  if (/^(US|G|Y)\./.test(s)) return s.replace(/^G\./, 'G.').replace(/^US\./, 'US.');
+  if (/^(US|G|Y|C)\./.test(s)) return s;
+  const cm = /^([A-Z0-9]{2,15})(?:[\/\-]?USDT)$/.exec(s); if (cm) return 'C.' + cm[1] + 'USDT'; // 加密：BTC/USDT、BTCUSDT
   if (/^\d{4,6}[A-Z]?$/.test(s)) return s; // 台股：2330、0050、00631L
   if (/^[A-Z][A-Z.\-]{0,6}$/.test(s) && !/\.[A-Z]{1,2}$/.test(s)) return 'US.' + s;
   return 'G.' + s; // 其他市場：7203.T、0700.HK、005930.KS
@@ -199,7 +200,7 @@ PAGES.holdings = {
       <div class="sec-title"><b>股票</b><span>點一列可以編輯；點名稱開走勢圖</span></div>
       ${pos.length ? `<table class="tbl"><thead><tr><th class="l">名稱</th><th>股數</th><th>成本</th><th>現價</th><th>市值（原幣）</th><th>市值（台幣）</th><th>未實現損益</th><th>報酬率</th><th>占比</th><th>目標</th><th>再平衡</th></tr></thead><tbody>
         ${pos.map((p) => `<tr data-hi="${p.i}"><td class="l"><span data-open="${esc(p.code)}">${nmCell(p.code, state.quotes[p.code]?.name)}</span>${p.note ? `<small class="muted"> ${esc(p.note)}</small>` : ''}</td>
-          <td class="num">${fmtP(p.shares, p.shares % 1 ? 4 : 0)}</td><td class="num">${p.cost ? fmtP(p.cost) : '--'}</td><td class="num">${fmtP(p.px)} <small class="muted">${p.cur}</small></td>
+          <td class="num">${fmtP(p.shares, p.shares % 1 ? 4 : 0)}</td><td class="num">${p.cost ? fmtP(p.cost) : '--'}</td><td class="num">${fmtP(p.px, pxDp(p.px))} <small class="muted">${p.cur}</small></td>
           <td class="num">${fmtP(p.mv)}</td><td class="num">${nt(p.twd)}</td><td class="num ${cls(p.pnl || 0)}">${p.pnl == null ? '--' : sign(p.pnl) + fmtP(p.pnl)}</td>
           <td class="num ${cls(p.pnl || 0)}">${p.pnl == null ? '--' : `${sign(p.pnl)}${((p.pnl / (p.cost * p.shares)) * 100).toFixed(2)}%`}</td>
           <td class="num">${pctOf(p.twd) == null ? '--' : pctOf(p.twd).toFixed(1) + '%'}</td><td class="num">${p.target != null ? p.target + '%' : '<span class="muted">--</span>'}</td>
@@ -217,7 +218,7 @@ PAGES.holdings = {
   edit(i) {
     const d = holdState.data, p = i == null ? { code: '', shares: '', cost: '', target: null, note: '' } : d.positions[i];
     const m = openModal(i == null ? '新增持股' : '編輯持股', `
-      <div class="fld"><label>代號</label><input id="hdCode" value="${esc(p.code ? showCode(p.code) : '')}" placeholder="台股 2330、美股 AAPL、日股 7203.T、港股 0700.HK" ${i == null ? '' : 'disabled'}></div>
+      <div class="fld"><label>代號</label><input id="hdCode" value="${esc(p.code ? showCode(p.code) : '')}" placeholder="台股 2330、美股 AAPL、日股 7203.T、幣 BTC/USDT" ${i == null ? '' : 'disabled'}></div>
       <div class="fld"><label>股數</label><input id="hdShares" value="${esc(p.shares)}" inputmode="decimal" placeholder="台股 1 張請填 1000"></div>
       <div class="fld"><label>平均成本（每股，原幣）</label><input id="hdCost" value="${esc(p.cost || '')}" inputmode="decimal" placeholder="不填就不算損益"></div>
       <div class="fld"><label>目標占比 %（再平衡用，可不填）</label><input id="hdTarget" value="${p.target ?? ''}" inputmode="decimal"></div>

@@ -59,7 +59,7 @@
   document.body.append(bd, sheet);
   function renderSheet() {
     const tiles = [['ai', 'AI 選股'], ['macro', '總經'], ...(PUB ? [] : [['holdings', '資產']]), ['heatmap', '熱力圖'], ['screener', '選股'], ['strategy', '策略回測'], ['options', '期權'], ['news', '資訊'], ['calendar', '日曆'], ['rank', '排行']]
-      .map(([v, n]) => `<button class="mtile" data-sv="${v}"><span class="ico">${icon(`[data-view="${v}"]`)}</span>${n}</button>`).join('') +
+      .filter(([v]) => !(state.mkt === 'crypto' && CRYPTO_NO_VIEW.includes(v))).map(([v, n]) => `<button class="mtile" data-sv="${v}"><span class="ico">${icon(`[data-view="${v}"]`)}</span>${n}</button>`).join('') +
       `<button class="mtile" data-sv="multi"><span class="ico">${SVG.multi}</span>多圖</button>` +
       `<button class="mtile" data-sa="index"><span class="ico">${SVG.index}</span>大盤走勢</button>` +
       `<button class="mtile" data-sa="replay"><span class="ico">${SVG.replay}</span>K 線重播</button>` +

@@ -522,10 +522,13 @@ def opt_quote(code):
 def quotes(codes):
     opts = [c for c in codes if c.startswith("OPT.")]
     futs = [c for c in codes if is_fut(c)]
-    codes = [c for c in codes if not c.startswith("OPT.") and not is_fut(c)]
+    cry = [c for c in codes if is_crypto(c)]
+    codes = [c for c in codes if not c.startswith("OPT.") and not is_fut(c) and not is_crypto(c)]
     tw = [c for c in codes if is_tw(c)]
     other = [c for c in codes if not is_tw(c)]
     out = tw_quotes(tw) if tw else {}
+    if cry:
+        out.update(_safe(crypto_quotes, cry, {}))
     for q in pmap(lambda c: _safe(fut_quote, c, None), futs):
         if q:
             out[q["code"]] = q
@@ -551,7 +554,8 @@ def _us_dst_now():
 
 # ---------------- 台指期（近月連續） ----------------
 # K線用奇摩股市的「台指期近一」（WTX&，含夜盤、自動換月），報價用期交所 MIS（日盤 MarketType 0、夜盤 1）
-FUT = {"FUT.TXF": ("TXF", "WTX&", "台指期近月"), "FUT.MXF": ("MXF", "WMT&", "小台指近月"), "FUT.TMF": ("TMF", "WTM&", "微台指近月")}
+FUT = {"FUT.TXF": ("TXF", "WTX&", "台指期近月"), "FUT.MXF": ("MXF", "WMT&", "小台指近月"), "FUT.TMF": ("TMF", "WTM&", "微台指近月"),
+       "FUT.TXF2": ("TXF", "WTX@", "台指期次月"), "FUT.MXF2": ("MXF", "WMT@", "小台指次月"), "FUT.TMF2": ("TMF", "WTM@", "微台指次月")}
 FUT_DAY, FUT_NIGHT = (8 * 60 + 45, 13 * 60 + 45), (15 * 60, 5 * 60)
 
 
@@ -598,8 +602,13 @@ def fut_quote(code):
 
     def load_tf():
         rows = taifex_post({**_tf_body("F", cid), "MarketType": "1" if night else "0"})
-        pat = re.compile("^" + cid + r"[A-L]\d-" + ("M" if night else "F") + "$")
-        r = next((x for x in rows if pat.match(x["SymbolID"])), None)
+        sfx = "-M" if night else "-F"
+        if code.endswith("2"):  # 次月：用結算日算出合約月份，直接找那一個
+            yr, mo = _fut_month(1)
+            r = next((x for x in rows if x["SymbolID"] == f"{cid}{chr(64 + mo)}{yr % 10}{sfx}"), None)
+        else:
+            pat = re.compile("^" + cid + r"[A-L]\d" + sfx + "$")
+            r = next((x for x in rows if pat.match(x["SymbolID"])), None)
         if not r:
             return None
         q = _tfq(r)
@@ -656,13 +665,34 @@ def _twii():
     return _safe(lambda _: (tw_quotes(["t00"]).get("t00") or {}).get("price"), None, None)
 
 
+TF_OD = {"TXF": "TX", "MXF": "MTX", "TMF": "TMF"}  # 期交所開放資料的商品代號
+
+
+def _tf_daily_oi():
+    """期交所開放資料（openapi.taifex.com.tw，跟被擋的即時行情不同網站）：前一交易日各月份合約的未平倉量，一小時更新一次"""
+    def load():
+        out = {}
+        for r in fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportFut", 30):
+            oi = _num(r.get("OpenInterest"))
+            if r.get("TradingSession") == "一般" and oi is not None:
+                out[f"{r.get('Contract')}:{r.get('ContractMonth(Week)')}"] = (oi, r.get("Date"))
+        return out
+    return cached("tfod", 3600, load)
+
+
+def _fut_oi(cid, k):
+    yr, mo = _fut_month(k)
+    return _safe(lambda _: _tf_daily_oi().get(f"{TF_OD[cid]}:{yr}{mo:02d}"), None, None) or (None, None)
+
+
 def _fut_quote_yahoo(code, night):
     y = _ytw_fut(FUT[code][1])
     if not y:
         return None
+    oi, oid = _fut_oi(FUT[code][0], 1 if code.endswith("2") else 0)
     ts, spot = y["ts"], _twii()
     return {"code": code, "name": FUT[code][2], "contract": y["contract"], "mkt": "fut", "price": y["price"], "prev": y["prev"],
-            "open": y["open"], "high": y["high"], "low": y["low"], "volume": y["volume"], "oi": None, "bid": None, "ask": None,
+            "open": y["open"], "high": y["high"], "low": y["low"], "volume": y["volume"], "oi": oi, "oiDate": oid, "bid": None, "ask": None,
             "ts": ts, "tday": y["tday"], "time": datetime.fromtimestamp(ts, TW).strftime("%H:%M:%S") if ts else "",
             "date": datetime.fromtimestamp(ts, TW).strftime("%Y%m%d") if ts else None, "session": "NIGHT" if night else "DAY",
             "isOpen": fut_session() is not None, "currency": "TWD", "spot": spot,
@@ -687,11 +717,12 @@ def _tw_futures_yahoo():
             if not y:
                 continue
             yr, mo = _fut_month(k)
+            oi, oid = _fut_oi(cid, k)
             chg = round(y["price"] - y["prev"], 2) if y["prev"] else None
             ts = y["ts"]
             out.append({"id": f"{cid}{chr(64 + mo)}{yr % 10}-F", "name": f"{base}{yr % 100:02d}{mo:02d}", "ename": f"{cid}{mo:02d}",
                         "last": y["price"], "ref": y["prev"], "chg": chg, "pct": round(chg / y["prev"] * 100, 2) if chg is not None else None,
-                        "open": y["open"], "high": y["high"], "low": y["low"], "vol": y["volume"], "oi": None, "bid": None, "ask": None,
+                        "open": y["open"], "high": y["high"], "low": y["low"], "vol": y["volume"], "oi": oi, "oiDate": oid, "bid": None, "ask": None,
                         "time": datetime.fromtimestamp(ts, TW).strftime("%H%M%S") if ts else "", "date": datetime.fromtimestamp(ts, TW).strftime("%Y%m%d") if ts else "",
                         "product": cid, "src": "yahoo"})
     return out
@@ -792,10 +823,296 @@ def fut_spark(code):
             "start": ts[0] if ts else None, "end": ts[-1] if ts else None}
 
 
+# ---------------- 加密貨幣（幣安公開行情，OKX 備援） ----------------
+# 代號 C.BTCUSDT＝幣安現貨 BTC/USDT。全部用不需要金鑰的公開 API；同一檔同一時間只抓一次，很多人看也只多一個請求。
+CRYPTO_RE = re.compile(r"^C\.[A-Z0-9]{2,15}USDT$")
+BN_HOSTS = ("https://api.binance.com", "https://data-api.binance.vision")  # 第二個是幣安專門給行情的網域
+CRYPTO_STABLE = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USD1", "EUR", "AEUR", "EURI", "XUSD", "BFUSD", "USDE", "PYUSD", "RLUSD", "PAXG", "WBTC", "WBETH", "BNSOL"}
+CRYPTO_LEV = re.compile(r"(UP|DOWN|BULL|BEAR)USDT$")
+C_IV = {"1m": ("1m", 60), "2m": ("1m", 60), "5m": ("5m", 300), "15m": ("15m", 900), "30m": ("30m", 1800), "60m": ("1h", 3600),
+        "90m": ("30m", 1800), "1d": ("1d", 86400), "1wk": ("1w", 604800), "1mo": ("1M", 2592000), "3mo": ("1M", 2592000)}
+C_RANGE = {"1d": 86400, "5d": 5 * 86400, "1mo": 31 * 86400, "3mo": 92 * 86400, "6mo": 183 * 86400, "1y": 366 * 86400,
+           "2y": 731 * 86400, "5y": 1827 * 86400, "10y": 3653 * 86400, "max": 20 * 365 * 86400}
+OKX_BAR = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H", "1d": "1Dutc", "1w": "1Wutc", "1M": "1Mutc"}
+
+
+def is_crypto(code):
+    return code.startswith("C.")
+
+
+def _bn(path, timeout=10):
+    err = None
+    for h in BN_HOSTS:
+        try:
+            return fetch_json(h + path, timeout)
+        except Exception as e:  # 美國等地的 IP 會被幣安擋（HTTP 451），換下一個
+            err = e
+    raise err
+
+
+def _okx(path, timeout=10):
+    d = fetch_json("https://www.okx.com" + path, timeout)
+    if str(d.get("code")) != "0":
+        raise RuntimeError("OKX: " + str(d.get("msg")))
+    return d.get("data") or []
+
+
+def _crypto_all():
+    """全市場 24 小時行情（約 1 MB）：排行、熱力圖、搜尋用，快取 60 秒；幣安連不上時用 OKX"""
+    def load():
+        try:
+            rows = _bn("/api/v3/ticker/24hr?type=MINI", 20)
+            return [{"sym": r["symbol"], "price": _num(r["lastPrice"]), "prev": _num(r["openPrice"]), "high": _num(r["highPrice"]),
+                     "low": _num(r["lowPrice"]), "volume": _num(r["volume"]), "value": _num(r["quoteVolume"])} for r in rows if r["symbol"].endswith("USDT")]
+        except Exception as e:
+            print("binance all tickers fallback:", e, file=sys.stderr)
+            return [{"sym": r["instId"].replace("-", ""), "price": _num(r["last"]), "prev": _num(r["open24h"]), "high": _num(r["high24h"]),
+                     "low": _num(r["low24h"]), "volume": _num(r["vol24h"]), "value": _num(r["volCcy24h"])}
+                    for r in _okx("/api/v5/market/tickers?instType=SPOT", 20) if r["instId"].endswith("-USDT")]
+    return cached("c:all", 60, load)
+
+
+def _crypto_syms():
+    """有在交易的 USDT 交易對（查代號是否存在用），半小時更新一次"""
+    return cached("c:syms", 1800, lambda: {r["sym"] for r in _crypto_all() if r["value"]})
+
+
+def _crypto_ok(code):
+    return bool(CRYPTO_RE.match(code)) and code[2:] in _safe(lambda _: _crypto_syms(), None, set())
+
+
+def _cq_row(code, price, prev, high, low, vol, value, ts, src=None):
+    tsec = int(ts) if ts else int(time.time())
+    q = {"code": code, "name": code[2:-4] + "/USDT", "mkt": "crypto", "price": price, "prev": prev, "open": prev, "high": high, "low": low,
+         "volume": vol, "amount": value, "ts": tsec, "time": datetime.fromtimestamp(tsec, TW).strftime("%H:%M:%S"),
+         "date": datetime.fromtimestamp(tsec, timezone.utc).strftime("%Y%m%d"), "asks": [], "bids": [], "currency": "USDT",
+         "isOpen": True, "tradable": False, "session": "REGULAR"}
+    if src:
+        q["source"] = src
+    return q
+
+
+def _crypto_fetch(codes):
+    syms = [c[2:] for c in codes]
+    try:
+        rows = _bn("/api/v3/ticker/24hr?symbols=" + urllib.parse.quote(json.dumps(syms, separators=(",", ":")), safe=""))
+        return {"C." + r["symbol"]: _cq_row("C." + r["symbol"], _num(r["lastPrice"]), _num(r["openPrice"]), _num(r["highPrice"]), _num(r["lowPrice"]),
+                                            _num(r["volume"]), _num(r["quoteVolume"]), (r.get("closeTime") or 0) / 1000) for r in rows}
+    except Exception as e:
+        print("binance quote fallback:", e, file=sys.stderr)
+    want = set(syms)
+    allr = cached("c:okxq", 5, lambda: _okx("/api/v5/market/tickers?instType=SPOT", 15))
+    return {"C." + s: _cq_row("C." + s, _num(r["last"]), _num(r["open24h"]), _num(r["high24h"]), _num(r["low24h"]), _num(r["vol24h"]),
+                              _num(r["volCcy24h"]), int(r.get("ts") or 0) / 1000, "okx")
+            for r in allr for s in [r["instId"].replace("-", "")] if s in want}
+
+
+_cq = {}
+_cq_lock = threading.Lock()
+
+
+def crypto_quotes(codes):
+    """加密報價：每檔快取 3 秒，一次最多 100 檔一起問幣安"""
+    codes = [c for c in dict.fromkeys(codes) if _crypto_ok(c)]
+
+    def fresh():
+        now = time.time()
+        hit = {c: _cq[c][1] for c in codes if c in _cq and now - _cq[c][0] < 3}
+        return {c: q for c, q in hit.items() if q}, [c for c in codes if c not in hit]
+    out, need = fresh()
+    if not need:
+        return out
+    with _cq_lock:
+        out, need = fresh()
+        if need:
+            got = {}
+            for i in range(0, len(need), 100):
+                got.update(_safe(_crypto_fetch, need[i:i + 100], {}))
+            now = time.time()
+            for c in need:
+                _cq[c] = (now, got.get(c))
+            out.update({c: got[c] for c in need if got.get(c)})
+    return out
+
+
+def crypto_book(code):
+    """掛單簿前 10 檔（買賣各 10 檔），快取 2 秒"""
+    if not _crypto_ok(code):
+        return {"asks": [], "bids": []}
+
+    def load():
+        try:
+            d = _bn(f"/api/v3/depth?symbol={code[2:]}&limit=10")
+            a, b = d.get("asks") or [], d.get("bids") or []
+        except Exception:
+            d = _okx(f"/api/v5/market/books?instId={code[2:-4]}-USDT&sz=10")[0]
+            a, b = d.get("asks") or [], d.get("bids") or []
+        return {"asks": [{"p": float(x[0]), "v": float(x[1])} for x in a[:10]], "bids": [{"p": float(x[0]), "v": float(x[1])} for x in b[:10]],
+                "ts": int(time.time())}
+    return cached("c:book:" + code, 2, load)
+
+
+def _bn_klines(sym, iv, need):
+    """幣安 K 線：一次最多 1000 根，不夠就往前再抓（最多 3 次）"""
+    out, end = [], None
+    for _ in range(3):
+        lim = min(1000, need - len(out))
+        if lim <= 0:
+            break
+        rows = _bn(f"/api/v3/klines?symbol={sym}&interval={iv}&limit={lim}" + (f"&endTime={end}" if end else ""))
+        if not rows:
+            break
+        out = rows + out
+        if len(rows) < lim:
+            break
+        end = rows[0][0] - 1
+    return [{"t": int(r[0] // 1000), "o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4]), "v": float(r[5])} for r in out]
+
+
+def _okx_klines(sym, iv, need):
+    rows = _okx(f"/api/v5/market/candles?instId={sym[:-4]}-USDT&bar={OKX_BAR[iv]}&limit={min(300, need)}")
+    return [{"t": int(int(r[0]) // 1000), "o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4]), "v": float(r[5])} for r in reversed(rows)]
+
+
+def _agg_step(bars, step):
+    out = []
+    for b in bars:
+        k = b["t"] // step * step
+        if out and out[-1]["t"] == k:
+            x = out[-1]; x["h"] = max(x["h"], b["h"]); x["l"] = min(x["l"], b["l"]); x["c"] = b["c"]; x["v"] += b["v"]
+        else:
+            out.append(dict(b, t=k))
+    return out
+
+
+def crypto_kline(code, interval, rng):
+    if not _crypto_ok(code):
+        raise ValueError("找不到這個交易對")
+    iv, sec = C_IV.get(interval, ("1d", 86400))
+    need = max(2, min(3000, C_RANGE.get(rng, 366 * 86400) // sec + 1))
+    sym = code[2:]
+
+    def load():
+        try:
+            bars = _bn_klines(sym, iv, need)
+        except Exception as e:
+            print("binance kline fallback:", e, file=sys.stderr)
+            bars = _okx_klines(sym, iv, need)
+        if interval == "2m":
+            bars = _agg_step(bars, 120)
+        elif interval == "90m":
+            bars = _agg_step(bars, 5400)
+        elif interval == "3mo":
+            qb = []
+            for b in bars:
+                n = datetime.fromtimestamp(b["t"], timezone.utc)
+                k = (n.year, (n.month - 1) // 3)
+                if qb and qb[-1][0] == k:
+                    x = qb[-1][1]; x["h"] = max(x["h"], b["h"]); x["l"] = min(x["l"], b["l"]); x["c"] = b["c"]; x["v"] += b["v"]
+                else:
+                    qb.append((k, dict(b)))
+            bars = [x for _, x in qb]
+        return bars
+    bars = cached(f"c:k:{code}:{interval}:{rng}", 10 if interval.endswith("m") else 60, load)
+    # 24 小時不休市：分時用最近 24 小時，「昨收」用 24 小時前的價格
+    start = bars[0]["t"] if bars else None
+    return {"symbol": sym, "bars": bars, "prev": bars[0]["o"] if bars and rng == "1d" else None, "gmtoffset": 8 * 3600,
+            "sessionStart": start, "sessionEnd": (bars[-1]["t"] + 60) if bars else None, "sessions": [], "ext": False, "regular": [],
+            "contract": None, "crypto": True}
+
+
+def crypto_spark(codes):
+    def one(part):
+        res = {}
+        for s in part:
+            try:
+                b = _bn_klines(s, "15m", 96)
+            except Exception:
+                b = _safe(lambda x: _okx_klines(x, "15m", 96), s, [])
+            if b:
+                res[s] = {"t": [x["t"] for x in b], "c": [x["c"] for x in b], "prev": b[0]["o"], "start": b[0]["t"], "end": b[-1]["t"] + 900}
+        return res
+    syms = [c[2:] for c in codes if _crypto_ok(c)]
+    return {"C." + s: v for s, v in _per_symbol("cspk", syms, 120, one, size=5).items()}
+
+
+def crypto_rows(n=None):
+    """可交易的 USDT 交易對（排除穩定幣、槓桿代幣），照 24 小時成交額排序"""
+    def stable(r):  # 名單外的新穩定幣：價格在 1 美元附近、24 小時高低差不到 1%
+        return r["sym"][:-4] in CRYPTO_STABLE or (0.97 < r["price"] < 1.03 and r["high"] and r["low"] and (r["high"] - r["low"]) / r["price"] < 0.01)
+    rows = [dict(r, code="C." + r["sym"], name=r["sym"][:-4], mkt="crypto") for r in _crypto_all()
+            if r["value"] and r["price"] and not stable(r) and not CRYPTO_LEV.search(r["sym"])]
+    rows.sort(key=lambda r: -r["value"])
+    return rows[:n] if n else rows
+
+
+def crypto_rank():
+    def load():
+        rows = [{k: r[k] for k in ("code", "name", "mkt", "price", "prev", "volume", "value")} for r in crypto_rows(300) if r["value"] > 1e6]
+        res = _rank_rows(rows, 100)
+        res["updated"] = int(time.time())
+        return res
+    return cached("c:rank", 60, load)
+
+
+def crypto_heatmap():
+    rows = []
+    for r in crypto_rows(100):
+        rows.append({"code": r["code"], "name": r["name"], "price": r["price"], "pct": (r["price"] / r["prev"] - 1) * 100 if r["prev"] else 0,
+                     "mcap": r["value"], "volume": r["volume"], "industry": "Crypto", "industryZh": "加密貨幣"})
+    return {"mkt": "crypto", "rows": rows, "live": True, "updated": int(time.time()), "sizeBy": "value"}
+
+
+def crypto_search(q):
+    q = q.strip().upper().replace("/", "").replace("-", "")
+    if not q or not re.fullmatch(r"[A-Z0-9]{1,15}", q):
+        return []
+    base = q[:-4] if q.endswith("USDT") and len(q) > 4 else q
+    try:
+        rows = crypto_rows()
+    except Exception:
+        return []
+    hits = [r for r in rows if r["name"].startswith(base)]
+    hits.sort(key=lambda r: (r["name"] != base, -r["value"]))
+    return [{"code": r["code"], "name": zh_name("Y." + r["name"] + "-USD", r["name"] + "/USDT"), "mkt": "crypto", "ex": "加密"} for r in hits[:10]]
+
+
+def crypto_deriv(code):
+    """幣安 U 本位永續合約：資金費率、未平倉量、多空人數比（第二階段）。現貨有、合約沒有的幣回傳 None。"""
+    if not _crypto_ok(code):
+        return None
+    sym = code[2:]
+
+    def load():
+        F = "https://fapi.binance.com"
+        try:
+            pi = fetch_json(f"{F}/fapi/v1/premiumIndex?symbol={sym}", 10)
+        except Exception:
+            return {"none": True}
+        oi = _safe(lambda _: fetch_json(f"{F}/fapi/v1/openInterest?symbol={sym}", 10), None, {}) or {}
+        oih = _safe(lambda _: fetch_json(f"{F}/futures/data/openInterestHist?symbol={sym}&period=4h&limit=42", 10), None, []) or []
+        ls = _safe(lambda _: fetch_json(f"{F}/futures/data/globalLongShortAccountRatio?symbol={sym}&period=4h&limit=42", 10), None, []) or []
+        top = _safe(lambda _: fetch_json(f"{F}/futures/data/topLongShortPositionRatio?symbol={sym}&period=4h&limit=1", 10), None, []) or []
+        fr = _safe(lambda _: fetch_json(f"{F}/fapi/v1/fundingRate?symbol={sym}&limit=21", 10), None, []) or []
+        mark = _num(pi.get("markPrice"))
+        oiq = _num(oi.get("openInterest"))
+        return {"mark": mark, "index": _num(pi.get("indexPrice")), "funding": _num(pi.get("lastFundingRate")),
+                "nextFunding": int((pi.get("nextFundingTime") or 0) / 1000) or None, "oi": oiq, "oiValue": oiq * mark if oiq and mark else None,
+                "oiHist": [[int(x["timestamp"] / 1000), _num(x.get("sumOpenInterestValue"))] for x in oih],
+                "ls": _num(ls[-1]["longShortRatio"]) if ls else None, "longPct": _num(ls[-1]["longAccount"]) if ls else None,
+                "lsHist": [[int(x["timestamp"] / 1000), _num(x.get("longShortRatio"))] for x in ls],
+                "topLs": _num(top[-1]["longShortRatio"]) if top else None,
+                "fundingHist": [[int(x["fundingTime"] / 1000), _num(x.get("fundingRate"))] for x in fr], "ts": int(time.time())}
+    d = cached("c:deriv:" + code, 60, load)
+    return None if d.get("none") else d
+
+
 # ---------------- K 線 (Yahoo) ----------------
 def kline(code, interval, rng, ext=False):
     if is_fut(code):
         return fut_kline(code, interval, rng)
+    if is_crypto(code):
+        return crypto_kline(code, interval, rng)
     sym = yahoo_symbol(code)
     pre = "true" if (code.startswith("US.") and interval.endswith("m") and rng in ("1d", "5d")) else "false"
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}"
@@ -881,7 +1198,8 @@ def merge_tw_today(code, interval, bars):
 
 def sparks(codes):
     out = {c: v for c in codes if is_fut(c) for v in [_safe(fut_spark, c, None)] if v}
-    syms = {yahoo_symbol(c): c for c in codes if not is_fut(c)}
+    out.update(_safe(crypto_spark, [c for c in codes if is_crypto(c)], {}))
+    syms = {yahoo_symbol(c): c for c in codes if not is_fut(c) and not is_crypto(c)}
     keys = list(syms)
 
     def one(part):
@@ -1219,6 +1537,8 @@ def _fill(acc, o, price):
 
 def paper_order(body, acct="me"):
     code = str(body.get("code", "")).strip()
+    if is_crypto(code):
+        return {"ok": False, "msg": "加密貨幣目前不能模擬下單"}
     side = body.get("side")
     otype = body.get("type", "market")
     qty = int(body.get("qty") or 0)
@@ -1790,6 +2110,8 @@ def us_info(code):
 def stock_info(code, tr=False):
     if is_fut(code):  # 期貨沒有公司資料（Yahoo 也查不到），只給名稱
         return {"code": code, "name": FUT[code][2], "market": "tw", "news": []}
+    if is_crypto(code):
+        return {"code": code, "name": code[2:-4] + "/USDT", "market": "crypto", "news": []}
     info = dict(tw_info(code) if is_tw(code) else us_info(code))
     info["news"] = _safe(news, code, [])
     if tr and not is_tw(code):
@@ -2279,7 +2601,7 @@ def _daily(code, years=2):
     return (kline(code, "1d", rng) or {}).get("bars") or []
 
 
-DEFAULT_BENCH = {"tw": "0050", "us": "US.SPY"}
+DEFAULT_BENCH = {"tw": "0050", "us": "US.SPY", "crypto": "C.BTCUSDT"}
 
 
 def bench_of(st):
@@ -2343,7 +2665,7 @@ def _live_bars(code, project=False):
     """日 K 加上今天的即時報價。project=True 時盤中成交量依經過時間推估成全日量（量比條件才不會被低估）。"""
     bars = [dict(b) for b in _daily(code, 1)]
     q = quotes([code]).get(code)
-    if not bars or not q or not q.get("price"):
+    if is_crypto(code) or not bars or not q or not q.get("price"):
         return bars, q
     last = bars[-1]
     off = 8 * 3600 if is_tw(code) or is_fut(code) else -5 * 3600
@@ -2368,6 +2690,8 @@ def _live_bars(code, project=False):
 def _market_open(mkt):
     if mkt == "tw":
         return tw_open()
+    if mkt == "crypto":
+        return True
     q = _safe(yahoo_quote, "US.^GSPC", None)
     return bool(q and q.get("session") == "REGULAR")
 
@@ -2441,7 +2765,7 @@ def _fmt_signal_push(st, evs):
 
 
 def market_regime(mkt):
-    code = DEFAULT_BENCH[mkt]
+    code = DEFAULT_BENCH.get(mkt, "0050")
     bars = _safe(lambda x: _daily(x, 2), code, [])
     if len(bars) < 210:
         return {"mkt": mkt, "bench": code, "regime": None}
@@ -2449,7 +2773,7 @@ def market_regime(mkt):
     ma = sum(c[-200:]) / 200
     chg20 = c[-1] / c[-21] - 1
     up = c[-1] > ma and chg20 > 0
-    label = ("多頭平穩" if up else "修正") + f"（{'0050' if mkt == 'tw' else 'SPY'} 距 200 日線 {_pct(c[-1] / ma - 1)}、近 20 日 {_pct(chg20)}）"
+    label = ("多頭平穩" if up else "修正") + f"（{ {'tw': '0050', 'crypto': 'BTC'}.get(mkt, 'SPY')} 距 200 日線 {_pct(c[-1] / ma - 1)}、近 20 日 {_pct(chg20)}）"
     return {"mkt": mkt, "bench": code, "regime": 1 if up else 0, "label": label, "vs_ma200": c[-1] / ma - 1, "chg20": chg20}
 
 
@@ -2704,7 +3028,7 @@ def check_strategies(force=False):
                 if key in _fired:
                     continue
                 # 非交易時段手動檢查時，自動交易的策略只回報訊號、不下單，也不記為已觸發，開盤後監控仍會照常下單
-                trade = bool(st.get("auto_trade")) and not is_fut(code)  # 期貨不能模擬下單，只推播
+                trade = bool(st.get("auto_trade")) and not is_fut(code) and not is_crypto(code)  # 期貨、加密不能模擬下單，只推播
                 hold = trade and not live
                 if not hold:
                     _fired[key] = True
@@ -3483,6 +3807,8 @@ US_SECTOR_ZH = {"Technology": "科技", "Health Care": "醫療保健", "Finance"
 
 
 def heatmap(mkt):
+    if mkt == "crypto":
+        return crypto_heatmap()
     if mkt == "us":
         rows = [dict(r) for r in sorted((r for r in us_snapshot() if r["mcap"] > 0), key=lambda r: -r["mcap"])[:300]]
         live = cached("hm:usq", 60, lambda: us_live_changes([r["code"] for r in rows]))  # Nasdaq 快照常停在前一個交易日，用即時資料蓋過去
@@ -3673,9 +3999,15 @@ class Handler(SimpleHTTPRequestHandler):
             elif u.path == "/api/inst":
                 self.send_json(institutional(q["code"], int(q.get("days", "10"))))
             elif u.path == "/api/search":
-                self.send_json(us_search(q.get("q", "")))
+                self.send_json(us_search(q.get("q", "")) + _safe(crypto_search, q.get("q", ""), []))
+            elif u.path == "/api/book":
+                self.send_json(crypto_book(q["code"]))
+            elif u.path == "/api/cderiv":
+                self.send_json(crypto_deriv(q["code"]) or {"none": True})
             elif u.path == "/api/rank":
-                if q.get("mkt") == "us":
+                if q.get("mkt") == "crypto":
+                    self.send_json(crypto_rank())
+                elif q.get("mkt") == "us":
                     self.send_json(us_rank())
                 else:
                     self.send_json(tw_rank(q.get("etf", "1") == "1"))
@@ -3713,7 +4045,10 @@ class Handler(SimpleHTTPRequestHandler):
                 with _paper_lock:
                     self.send_json(paper_load(q.get("acct", "me")))
             elif u.path == "/api/ai/picks":
-                self.send_json(ai_picks_api(q.get("mkt", "tw"), q.get("refresh") == "1"))
+                if q.get("mkt", "tw") not in AI_UNIVERSE:
+                    self.send_json({"error": "這個市場沒有 AI 選股"}, 400)
+                else:
+                    self.send_json(ai_picks_api(q.get("mkt", "tw"), q.get("refresh") == "1"))
             elif u.path == "/api/ai/research":
                 self.send_json({**ai_research(), "status": _research, "meta": ai_meta()})
             elif u.path == "/api/macro":
@@ -3912,7 +4247,7 @@ PUBLIC = {"port": 0, "url": ""}
 PUB_MSG = "公開體驗版不能用這個功能。推播、模擬下單、策略監控、持股記帳請下載免費完整版：https://github.com/mintguesss/NightMarket"
 PUB_GET = {"/api/ping", "/api/list", "/api/quote", "/api/kline", "/api/spark", "/api/inst", "/api/search", "/api/rank", "/api/options",
            "/api/futures", "/api/strategy/operands", "/api/heatmap", "/api/calweek", "/api/info", "/api/regime", "/api/news", "/api/calendar",
-           "/api/ai/picks", "/api/ai/research", "/api/macro"}
+           "/api/ai/picks", "/api/ai/research", "/api/macro", "/api/book", "/api/cderiv"}
 PUB_GET_STUB = {"/api/strategies": [], "/api/strategy/events": [], "/api/config/notify": {}, "/api/config/alpaca": {"key": "", "secret": ""},
                 "/api/overnight": {"bars": [], "error": "公開體驗版沒有夜盤資料"}}
 # 吃電腦的計算（回測、選股）：每個 IP 每分鐘 6 次；全站同時算 4 個，其他人排隊等，排隊的人太多才拒絕。

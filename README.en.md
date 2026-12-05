@@ -6,7 +6,7 @@
 
 *Taiwan trades by day, Wall Street by night.*
 
-**A free stock terminal for Taiwan 🇹🇼 and US 🇺🇸 markets: real-time exchange order books, strategy backtests with push alerts, and it works on your phone.** No account, no API keys, nothing to install.
+**A free stock terminal for Taiwan 🇹🇼 and US 🇺🇸 markets, plus crypto ₿: real-time exchange order books, strategy backtests with push alerts, and it works on your phone.** No account, no API keys, nothing to install.
 
 [繁體中文](README.md) · MIT License
 
@@ -28,6 +28,7 @@
 
 - **Free real-time Taiwan quotes and 5-level order book** straight from TWSE MIS, about every 5 seconds, no broker account
 - **US pre-market and after-hours** quotes and charts from 04:00 to 20:00 ET, plus the overnight session with a free Alpaca key
+- **Crypto, live 24/7**: Binance spot quotes, order book, volume rankings and heatmap, plus perpetual funding rates, open interest and long/short ratios; strategy alerts run around the clock
 - **Real-time TAIEX, mini and micro futures (night session too)**: quotes straight from TAIFEX with the futures–index basis; strategy alerts keep running in the night session
 - **Strategy backtests with push alerts**: build rules from 38 conditions, test them on years of history, get a Telegram/Discord push when they trigger
 - **AI picks and AI paper accounts** that are backtested, stress-tested and validated out of sample, with the page saying plainly whether they beat the market
@@ -44,19 +45,20 @@
 | **Strategies & backtesting** | Visual condition builder (crosses above/below, >, <, …) over 38 price, volume and indicator inputs (MA, RSI, MACD, KD, Bollinger %B/width, ADX/DMI, CCI, Williams %R, MFI, OBV, SAR, bias, gaps, streaks, distance from N-day high…) · 16 templates · stop loss, take profit, trailing stop, max holding days · equity curve vs. buy & hold, CAGR, max drawdown, Sharpe, win rate, profit factor, trade log · fees and taxes included, next-open fills (no look-ahead) |
 | **Alerts & push** | Strategies are checked every minute during market hours (even with the page closed) · push to **Telegram**, **Discord** or **ntfy** · optional auto-trading in the paper account · TAIEX, mini and micro futures are checked in both the day (08:45–13:45) and night (15:00–05:00) sessions (alerts only, no paper trading) · simple price alerts too |
 | **Screener** | Fundamental filters (price, change, volume, market cap, P/E, yield, P/B, sector) + technical conditions · turn results into a strategy in one click |
-| **Heatmap** | Top 250 Taiwan / top 300 US stocks by market cap, grouped by sector |
+| **Heatmap** | Top 250 Taiwan / top 300 US stocks by market cap, grouped by sector · top 100 coins by 24h volume |
 | **AI picks** | Scores a universe (top 150 Taiwan / top 100 US by market cap) on daily-bar factors — momentum, trend alignment, distance from the 52-week high, volume, volatility · 11 candidate strategies (incl. a Minervini Stage 2 trend template) × stop loss, holdings, hold-until rank and 4 market filters (none, 200-day MA, breadth, O'Neil follow-through day) — 352 configurations — are portfolio-backtested, then stress-tested (higher costs, year-by-year, parameter neighbors, trade count) to keep the one least likely to break; how far back to look and how often to re-select are chosen per market by cross-testing 18 selection methods out of sample (currently Taiwan: last 12 months + 3 years, re-selected monthly; US: last 6+12 months, quarterly), with split-half checks for robustness, with the page stating plainly whether it beats the equal-weight universe and the index · shows the market state (correction / rally day N / follow-through confirmed) and breadth, and tracks how each day's picks actually did 5 and 20 trading days later · research re-runs monthly or quarterly |
 | **AI paper accounts (long-term + short-term)** | Same interface and fills as your paper account but fully separate, with no fixed rebalance — trades happen when conditions are met. The long-term book checks daily and sells only when a stock drops out of rank, no longer qualifies, or the market filter turns off, refilling empty slots from the top of the list; the short-term book buys on entry signals (Taiwan: 20-day breakout, relative-strength breakout held until the 50-day line breaks, tight-range breakout, pullback to the 20-day line in a leader; US: 2-day RSI dip in a leader, the same dip only while the market (SPY) is down over 5 days, sharp 5-day dip in an uptrend — "leaders" ranked by relative strength across the universe) and exits on its exit signal, stop loss (fixed % or ATR multiple) or max holding days, optionally parking idle cash in the index ETF (0050 / SPY). Entry rules are screened by an event study first (`tools/swing_events.py`: each signal simulated on its own, found on the first two years and checked on the last two; each market keeps only the rules with an edge in that market), then parameters are chosen by the same backtests, stress tests and walk-forward validation. Every trade is logged with its reason |
 | **Macro** | Fed target and effective rates, 2- and 10-year Treasury yields, yield-curve spreads, high-yield spread, CPI and unemployment (FRED public data), plus our own market sentiment index (momentum, VIX, stocks-vs-bonds safe-haven demand, high-yield spread, each ranked against the past year; not the CNN Fear & Greed Index) |
 | **Portfolio tracker** | Record your real holdings and cash in any currency, see total assets, today's and unrealized P&L in TWD, and set target weights to see how many shares to buy or sell to rebalance. Stored only in `holdings.json` on your machine; share links cannot see it |
-| **Multi-chart** | 2×2, 3×2 or 3×3 grid with every chart period · live updates only touch the last bar, so your zoom stays put · two-column layout on phones |
+| **Multi-chart** | 2×2, 3×2, 4×2 or 3×3 grid with every chart period · live updates only touch the last bar, so your zoom stays put · two-column layout on phones |
+| **Crypto** | Binance spot USDT pairs (OKX as a fallback) · live 24/7 quotes, last-24h intraday chart, 10-level order book · gainers/losers/turnover among the top 300 pairs, heatmap of the top 100 (stablecoins and leveraged tokens excluded) · "Perps" tab with Binance USDT-margined funding rate, next funding time, open interest and its 7-day change, long/short account ratio · search by ticker or Chinese name · backtests include 0.1% fees per side, and strategy templates show their 3-year crypto results · holdings tracker accepts coins · no paper trading or AI picks for crypto |
 | **Global stocks** | Search and watch stocks from Japan, Korea, Hong Kong, China, Europe, India, Australia and more alongside your Taiwan/US lists — charts, key data and Chinese names for 70+ majors |
 | **Market data** | Global indices, futures, sector ETFs, FX, commodities, crypto · gainers/losers/volume movers · company profile, monthly revenue (TW), EPS, dividends, analyst targets (US), news, filings |
 | **Options** | TAIEX options chain (incl. weeklies) and US options chain, paper trading |
 | **Calendar** | Weekly view of earnings (pre/post-market), economic releases, dividends and market holidays |
 | **Cost distribution** | Estimated holder cost distribution with profit ratio and concentration |
 | **Paper trading** | Taiwan (lots/odd lots, fees, transaction tax), US (extended-hours limit orders), options · background matching of limit orders |
-| **Everything else** | Taiwan/US mode switch, watchlist groups, notes, context menus, resizable panels, mobile layout, installable PWA, English / 繁體中文 UI |
+| **Everything else** | Taiwan / US / crypto mode switch, watchlist groups, notes, context menus, resizable panels, mobile layout, installable PWA, English / 繁體中文 UI |
 
 </details>
 
