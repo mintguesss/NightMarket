@@ -4174,21 +4174,27 @@ class ShareHandler(Handler):
     is_share = True
     timeout = 30  # 連上來卻不送資料的連線 30 秒後斷掉（防慢速攻擊佔住執行緒）
 
+    def _has_key(self):
+        """網址帶了正確密鑰回傳 "url"、cookie 裡有回傳 "cookie"，都沒有回傳 None"""
+        tok = share_token()
+        k = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("k", [""])[0]
+        if k and hmac.compare_digest(k, tok):
+            return "url"
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, val = part.strip().partition("=")
+            if name == ShareHandler.COOKIE and hmac.compare_digest(val, tok):  # 也會被 SharePublicHandler 拿來用
+                return "cookie"
+        return None
+
     def _authorized(self):
         u = urllib.parse.urlparse(self.path)
         # 網頁原始碼本來就公開在 GitHub，只擋首頁和 API
         if u.path not in ("/", "/index.html") and not u.path.startswith("/api/"):
             return True
-        tok = share_token()
-        k = urllib.parse.parse_qs(u.query).get("k", [""])[0]
-        if k and hmac.compare_digest(k, tok):
-            self._set_cookie = tok
-            return True
-        for part in (self.headers.get("Cookie") or "").split(";"):
-            name, _, val = part.strip().partition("=")
-            if name == self.COOKIE and hmac.compare_digest(val, tok):
-                return True
-        return False
+        how = self._has_key()
+        if how == "url":
+            self._set_cookie = share_token()
+        return bool(how)
 
     def _deny(self):
         body = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>NightMarket</title><body style='font:16px sans-serif;padding:40px;background:#111;color:#ddd'>連結已失效或不完整，請向分享給你的人重新索取連結。</body>".encode("utf-8")
@@ -4446,6 +4452,26 @@ class PublicHandler(Handler):
             _pub_heavy.release()
 
 
+class SharePublicHandler(Handler):
+    """分享和公開體驗版共用同一個 port（--public-port 跟 --share-port 設成一樣）：
+    帶分享密鑰（網址或 cookie）的走分享版，其他人走公開體驗版。
+    每個請求各自判斷：反向代理（tailscale funnel）會把不同人的請求放在同一條連線上，不能整條連線認定一次。"""
+    timeout = 30
+
+    def _route(self, meth):
+        self.__class__ = ShareHandler if ShareHandler._has_key(self) else PublicHandler
+        try:
+            return getattr(self, meth)()
+        finally:
+            self.__class__ = SharePublicHandler
+
+    def do_GET(self):
+        return self._route("do_GET")
+
+    def do_POST(self):
+        return self._route("do_POST")
+
+
 class _Server(ThreadingHTTPServer):
     """連線佇列加大：預設只排 5 個，一堆人同時連進來時多的會直接被拒絕連線"""
     request_queue_size = 128
@@ -4454,14 +4480,16 @@ class _Server(ThreadingHTTPServer):
 
 def start(port=PORT, host=None, share_port=0, share_url="", public_port=0, public_url=""):
     os.makedirs(DATA_DIR, exist_ok=True)
+    merged = bool(public_port and public_port == share_port)  # 同一個 port：有密鑰走分享版、沒有走公開版
     if public_port:
-        PUBLIC.update(port=public_port, url=public_url)
-        psrv = _Server(("127.0.0.1", public_port), PublicHandler)
-        threading.Thread(target=psrv.serve_forever, daemon=True).start()
+        PUBLIC.update(port=public_port, url=public_url or (share_url if merged else ""))
+        if not merged:
+            psrv = _Server(("127.0.0.1", public_port), PublicHandler)
+            threading.Thread(target=psrv.serve_forever, daemon=True).start()
     if share_port:
         SHARE.update(port=share_port, url=share_url)
         share_token()
-        ssrv = _Server(("127.0.0.1", share_port), ShareHandler)
+        ssrv = _Server(("127.0.0.1", share_port), SharePublicHandler if merged else ShareHandler)
         threading.Thread(target=ssrv.serve_forever, daemon=True).start()
     threading.Thread(target=stock_list, daemon=True).start()
     threading.Thread(target=paper_matcher, daemon=True).start()
@@ -4492,7 +4520,8 @@ if __name__ == "__main__":
                     help="另開一個只聽本機的分享用 port（要帶密鑰連結才能進），再用 tailscale funnel 等工具公開")
     ap.add_argument("--share-url", default=os.environ.get("NM_SHARE_URL", ""), help="分享 port 對外的網址，例如 https://電腦.tailnet.ts.net:10000")
     ap.add_argument("--public-port", type=int, default=int(os.environ.get("NM_PUBLIC_PORT") or 0),
-                    help="另開一個只聽本機的公開體驗版 port（不用密鑰、只能看盤與回測，個人資料都擋掉），再用 tailscale funnel 等工具公開")
+                    help="另開一個只聽本機的公開體驗版 port（不用密鑰、只能看盤與回測，個人資料都擋掉），再用 tailscale funnel 等工具公開；"
+                         "設成跟 --share-port 一樣就共用同一個網址：帶分享密鑰的走分享版、其他人走公開版")
     ap.add_argument("--public-url", default=os.environ.get("NM_PUBLIC_URL", ""), help="公開體驗版對外的網址（用在分享預覽圖），例如 https://電腦.tailnet.ts.net")
     args = ap.parse_args()
     PASSWORD = args.password
@@ -4501,7 +4530,7 @@ if __name__ == "__main__":
     if args.share_port:
         print(f"  分享連結: {share_info()['url']}")
     if args.public_port:
-        print(f"  公開體驗版: {args.public_url or f'http://localhost:{args.public_port}'}")
+        print(f"  公開體驗版: {PUBLIC['url'] or f'http://localhost:{args.public_port}'}")
     if args.host not in ("127.0.0.1", "localhost"):
         for ip in _lan_ips():
             print(f"  其他裝置可連: http://{ip}:{args.port}")
