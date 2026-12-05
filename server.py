@@ -3421,9 +3421,14 @@ PUB_GET = {"/api/ping", "/api/list", "/api/quote", "/api/kline", "/api/spark", "
            "/api/ai/picks", "/api/ai/research", "/api/macro"}
 PUB_GET_STUB = {"/api/strategies": [], "/api/strategy/events": [], "/api/config/notify": {}, "/api/config/alpaca": {"key": "", "secret": ""},
                 "/api/overnight": {"bars": [], "error": "公開體驗版沒有夜盤資料"}}
-PUB_POST_HEAVY = {"/api/backtest", "/api/screener"}  # 吃電腦的計算：每個 IP 每分鐘 6 次、全站同時 2 個
+# 吃電腦的計算（回測、選股）：每個 IP 每分鐘 6 次；全站同時算 4 個，其他人排隊等，排隊的人太多才拒絕。
+# 實測一次回測熱資料 0.03～0.4 秒、第一次抓資料約 10 秒（多半在等網路）；Python 同時只能用一個核心算，
+# 同時算更多個不會比較快，只會每個人都變慢，所以用排隊而不是加大同時數。
+PUB_POST_HEAVY = {"/api/backtest", "/api/screener"}
 PUB_LIMIT = {"api": 300, "heavy": 6}  # 每個 IP 每分鐘
-_pub_heavy = threading.BoundedSemaphore(2)
+PUB_HEAVY_SLOTS, PUB_QUEUE_MAX, PUB_QUEUE_WAIT = 4, 40, 60  # 同時算幾個、最多幾個人排隊、最多等幾秒
+_pub_heavy = threading.BoundedSemaphore(PUB_HEAVY_SLOTS)
+_pub_queue = {"n": 0, "lock": threading.Lock()}
 
 
 class _RateLimit:
@@ -3517,30 +3522,46 @@ class PublicHandler(Handler):
             return self.send_json({"ok": False, "error": PUB_MSG, "msg": PUB_MSG, "public": True}, 403)
         if self._limited("api") or self._limited("heavy"):
             return
-        if not _pub_heavy.acquire(blocking=False):
-            return self.send_json({"ok": False, "error": "現在使用的人比較多，請過幾秒再試", "msg": "現在使用的人比較多，請過幾秒再試"}, 429)
+        busy = {"ok": False, "error": "現在使用的人比較多，請過一分鐘再試", "msg": "現在使用的人比較多，請過一分鐘再試"}
+        with _pub_queue["lock"]:
+            if _pub_queue["n"] >= PUB_QUEUE_MAX:
+                return self.send_json(busy, 429)
+            _pub_queue["n"] += 1
+        try:
+            got = _pub_heavy.acquire(timeout=PUB_QUEUE_WAIT)  # 排隊等前面的人算完
+        finally:
+            with _pub_queue["lock"]:
+                _pub_queue["n"] -= 1
+        if not got:
+            return self.send_json(busy, 429)
         try:
             return super().do_POST()
         finally:
             _pub_heavy.release()
 
 
+class _Server(ThreadingHTTPServer):
+    """連線佇列加大：預設只排 5 個，一堆人同時連進來時多的會直接被拒絕連線"""
+    request_queue_size = 128
+    daemon_threads = True
+
+
 def start(port=PORT, host=None, share_port=0, share_url="", public_port=0, public_url=""):
     os.makedirs(DATA_DIR, exist_ok=True)
     if public_port:
         PUBLIC.update(port=public_port, url=public_url)
-        psrv = ThreadingHTTPServer(("127.0.0.1", public_port), PublicHandler)
+        psrv = _Server(("127.0.0.1", public_port), PublicHandler)
         threading.Thread(target=psrv.serve_forever, daemon=True).start()
     if share_port:
         SHARE.update(port=share_port, url=share_url)
         share_token()
-        ssrv = ThreadingHTTPServer(("127.0.0.1", share_port), ShareHandler)
+        ssrv = _Server(("127.0.0.1", share_port), ShareHandler)
         threading.Thread(target=ssrv.serve_forever, daemon=True).start()
     threading.Thread(target=stock_list, daemon=True).start()
     threading.Thread(target=paper_matcher, daemon=True).start()
     threading.Thread(target=strategy_monitor, daemon=True).start()
     threading.Thread(target=ai_trader, daemon=True).start()
-    srv = ThreadingHTTPServer((host or HOST, port), Handler)
+    srv = _Server((host or HOST, port), Handler)
     return srv
 
 

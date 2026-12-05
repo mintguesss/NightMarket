@@ -150,7 +150,7 @@ PAGES.strategy = {
   },
   async run() {
     const st = stState.cur, box = $('#stResult');
-    box.innerHTML = '<div class="empty">回測中…（抓歷史資料需要幾秒）</div>';
+    box.innerHTML = `<div class="empty">回測中…（抓歷史資料需要幾秒${PUB ? '；人多時會排隊' : ''}）</div>`;
     const d = await post('/api/backtest', { strategy: st, years: stState.years, capital: +$('#stCap').value }).catch((e) => ({ error: e.message }));
     if (d.error) { box.innerHTML = `<div class="empty">${esc(d.error)}</div>`; return; }
     stState.result = { sid: st.id || 'new', data: d }; this.renderResult(d);

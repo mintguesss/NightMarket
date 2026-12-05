@@ -315,5 +315,5 @@ Object.assign(I18N_EN, {
   '歡迎！這是免費的公開體驗版，不用註冊。台股五檔、台指期／小台／微台都是即時的': 'Welcome! This is the free public demo, no sign-up. Taiwan order books and TAIEX futures are real-time.',
   '策略已存在這個瀏覽器（監控與推播要下載完整版）': 'Saved in this browser (monitoring and push alerts need the full app)',
   '請求太頻繁，請稍等一分鐘再試': 'Too many requests — try again in a minute', '現在使用的人比較多，請過幾秒再試': 'Busy right now — try again in a few seconds',
-  '代號，例如 2330、微台': 'Symbol, e.g. 2330 or 微台',
+  '代號，例如 2330、微台': 'Symbol, e.g. 2330 or 微台', '回測中…（抓歷史資料需要幾秒；人多時會排隊）': 'Backtesting… (fetching history takes a few seconds; you may wait in a queue when it is busy)',
 });
