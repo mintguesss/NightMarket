@@ -51,6 +51,10 @@ def find_edge():
 
 
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--nm-research":  # exe 版：server 開這個子程序在背景跑 AI 研究
+        import server
+        server._research_job(sys.argv[2])
+        return
     port, running = pick_port()
     url = f"http://localhost:{port}"
     if not running:

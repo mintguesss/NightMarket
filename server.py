@@ -6,12 +6,14 @@
   美股 報價/K線/搜尋/排行: Yahoo Finance
 只用 Python 標準函式庫。
 """
+import atexit
 import json
 import math
 import os
 import re
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -3639,27 +3641,74 @@ def ai_run(mkt, force=False):
 _research = {"running": False, "msg": ""}
 
 
+def _research_job(which="all"):
+    """實際跑研究（在子程序裡執行；子程序吃滿 CPU 也不會拖慢看盤）。"""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import pick_research
+    if meta_stale(ai_meta()):  # 「選策略的方式」每季重新交叉測試一次（約 10 分鐘）
+        import meta_research
+        for m in ("tw", "us"):
+            r = meta_research.run(m)
+            cur = ai_meta(); cur[m] = r
+            with open(META_FILE, "w", encoding="utf-8") as f:
+                json.dump(cur, f, ensure_ascii=False, indent=1)
+    pick_research.run_all(which)
+
+
+RESEARCH_LOG = os.path.join(DATA_DIR, "research.log")
+_research_proc = {"p": None}
+
+
+def _research_cmd(which):
+    if FROZEN:  # 打包成 exe：由 launcher 接 --nm-research 參數
+        return [sys.executable, "--nm-research", which]
+    code = ("import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + '/tools']; import server; server._research_job(sys.argv[2])")
+    return [sys.executable, "-c", code, os.path.dirname(os.path.abspath(__file__)), which]
+
+
+def _spawn_research(which):
+    """開低優先權的子程序跑研究：研究是純 Python 計算，放在同一個程序會跟看盤搶 GIL，整個 App 卡十幾分鐘。"""
+    log = open(RESEARCH_LOG, "w", encoding="utf-8")
+    kw = {"stdout": log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "cwd": DATA_DIR}
+    if os.name == "nt":
+        kw["creationflags"] = 0x00004000 | 0x08000000  # BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW
+    else:
+        kw["preexec_fn"] = lambda: os.nice(10)
+    try:
+        return subprocess.Popen(_research_cmd(which), **kw)
+    finally:
+        log.close()
+
+
+def _kill_research():
+    p = _research_proc["p"]
+    if p and p.poll() is None:
+        p.terminate()
+
+
+atexit.register(_kill_research)  # 關掉 App 時一起結束，不留背景程序
+
+
 def ai_research_run(which="all"):
-    """背景重新跑策略研究（約 3～5 分鐘）。"""
+    """背景重新跑策略研究（平常 5～20 分鐘；第一次或每季的交叉測試要 30～60 分鐘）。"""
     if _research["running"]:
         return {"ok": False, "msg": "研究正在進行中"}
 
     def go():
-        _research.update(running=True, msg="研究中…")
+        _research.update(running=True, msg="研究中…（在背景執行，不影響看盤）")
         try:
-            sys.path.insert(0, os.path.join(ROOT, "tools"))
-            import pick_research
-            meta = ai_meta()
-            if meta_stale(meta):  # 「選策略的方式」每季重新交叉測試一次（約 10 分鐘）
-                _research["msg"] = "重新測試各市場的選策略方式…"
-                import meta_research
-                for m in ("tw", "us"):
-                    r = meta_research.run(m)
-                    cur = ai_meta(); cur[m] = r
-                    with open(META_FILE, "w", encoding="utf-8") as f:
-                        json.dump(cur, f, ensure_ascii=False, indent=1)
-            _research["msg"] = "研究中…"
-            pick_research.run_all(which)
+            try:
+                p = _research_proc["p"] = _spawn_research(which)
+            except OSError as e:  # 開不了子程序（極少數環境）：退回在這個程序裡跑
+                print("research subprocess failed, running inline:", e, file=sys.stderr)
+                _research_job(which)
+            else:
+                if p.wait() != 0:
+                    try:
+                        tail = open(RESEARCH_LOG, encoding="utf-8", errors="replace").read().strip().splitlines()[-1:]
+                    except OSError:
+                        tail = []
+                    raise RuntimeError((tail[0] if tail else f"結束代碼 {p.returncode}")[:200])
             _research["msg"] = "研究完成"
             for m in ("tw", "us"):
                 _cache.pop("ai:" + m, None)
@@ -3668,7 +3717,7 @@ def ai_research_run(which="all"):
         finally:
             _research["running"] = False
     threading.Thread(target=go, daemon=True).start()
-    return {"ok": True, "msg": "開始重新研究（長線＋短線），約需 5～10 分鐘"}
+    return {"ok": True, "msg": "開始重新研究（長線＋短線），約需 5～20 分鐘（第一次或每季重新交叉測試時約 30～60 分鐘），在背景執行不影響看盤"}
 
 
 META_FILE = os.path.join(DATA_DIR, "ai_meta.json")
@@ -4297,7 +4346,7 @@ class ShareHandler(Handler):
 
 
 # ---------------- 使用統計（只記分享連結與公開體驗版的訪客；自己用的本機版不記） ----------------
-# 存在 資料夾/analytics/：req-日期.jsonl（伺服器收到的請求）、ev-日期.jsonl（網頁送回的操作事件）、agg-日期.jsonl（報價輪詢等高頻請求只記次數）。
+# 存在 資料夾/analytics/（前天以前的會壓成 .jsonl.gz）：req-日期.jsonl（伺服器收到的請求）、ev-日期.jsonl（網頁送回的操作事件）、agg-日期.jsonl（報價輪詢等高頻請求只記次數）。
 # IP 只存「每天換一次鹽的雜湊」，隔天就對不起來、也還原不回 IP；保留 180 天。分析用 tools/analytics_report.py。
 ANA_KEEP_DAYS = 180
 ANA_POLL = {"/api/quote", "/api/spark", "/api/futures", "/api/book", "/api/strategy/events", "/api/ping", "/api/cderiv", "/api/track", "/api/paper"}
@@ -4375,15 +4424,30 @@ def _ana_writer():
             for name, lines in files.items():
                 with open(os.path.join(d, name), "a", encoding="utf-8") as f:
                     f.write("\n".join(lines) + "\n")
-            if time.time() - last_clean > 86400:  # 每天清一次舊檔
+            if time.time() - last_clean > 6 * 3600:  # 定期整理：前天以前的壓縮（約剩 1/10），超過保留天數的刪掉
                 last_clean = time.time()
-                cut = _ana_day(time.time() - ANA_KEEP_DAYS * 86400)
-                for name in os.listdir(d):
-                    m = re.match(r"^(req|ev|agg)-(\d{4}-\d{2}-\d{2})\.jsonl$", name)
-                    if m and m.group(2) < cut:
-                        os.remove(os.path.join(d, name))
+                _ana_tidy(d)
         except Exception as e:
             print("analytics:", e, file=sys.stderr)
+
+
+def _ana_tidy(d):
+    import gzip
+    import shutil
+    cut = _ana_day(time.time() - ANA_KEEP_DAYS * 86400)
+    old = _ana_day(time.time() - 2 * 86400)
+    for name in os.listdir(d):
+        m = re.match(r"^(req|ev|agg)-(\d{4}-\d{2}-\d{2})\.jsonl(\.gz)?$", name)
+        if not m:
+            continue
+        f = os.path.join(d, name)
+        if m.group(2) < cut:
+            os.remove(f)
+        elif not m.group(3) and m.group(2) <= old:
+            with open(f, "rb") as src, gzip.open(f + ".gz.tmp", "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.replace(f + ".gz.tmp", f + ".gz")
+            os.remove(f)
 
 
 def ana_start():

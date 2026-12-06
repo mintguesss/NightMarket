@@ -12,6 +12,7 @@ import collections
 import csv
 import datetime as dt
 import glob
+import gzip
 import json
 import os
 import statistics
@@ -22,11 +23,11 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 def load(folder, kind, since):
     out = []
-    for f in sorted(glob.glob(os.path.join(folder, f"{kind}-*.jsonl"))):
-        day = os.path.basename(f)[len(kind) + 1:-6]
+    for f in sorted(glob.glob(os.path.join(folder, f"{kind}-*.jsonl")) + glob.glob(os.path.join(folder, f"{kind}-*.jsonl.gz"))):
+        day = os.path.basename(f)[len(kind) + 1:len(kind) + 11]
         if day < since:
             continue
-        with open(f, encoding="utf-8") as fh:
+        with (gzip.open(f, "rt", encoding="utf-8") if f.endswith(".gz") else open(f, encoding="utf-8")) as fh:
             for line in fh:
                 try:
                     r = json.loads(line)
