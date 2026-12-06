@@ -107,6 +107,8 @@ python server.py
 | **公開體驗站（給陌生人用）** | 是 | `python server.py --public-port 8768 --public-url https://<電腦名稱>.<tailnet>.ts.net`，再執行 `tailscale funnel --bg 8768`。不用密鑰、不用註冊，打開就能看盤、看 AI 選股、回測；模擬下單、推播、策略監控、持股記帳、設定都擋掉，自選、畫線、策略存在訪客自己的瀏覽器。每個 IP 每分鐘最多 300 次請求、回測和選股 6 次，全站同時算 4 個回測、其他人排隊（最多 40 人、等 60 秒）。把交易所即時報價公開給大眾看，可能需要交易所的資訊授權，請自行確認。Funnel 只能用 443、8443、10000 三個埠；不夠用時把 `--public-port` 設成跟 `--share-port` 一樣（例如都是 8767），分享網址就同時是公開站：帶分享密鑰的人走完整分享版，其他人走公開體驗版。 |
 | Windows 執行檔 | 是 | 到 [Releases](../../releases) 下載 `NightMarket.exe`（GitHub Actions 自動打包），或自己執行 `py -m pip install pyinstaller` 後跑 `build_exe.bat` |
 
+**使用統計（只有分享連結與公開體驗站）**：開了 `--share-port` 或 `--public-port` 時，伺服器會把訪客的使用情形記在資料夾的 `analytics/`：請求紀錄（網址、狀態、耗時、裝置類型）與網頁送回的操作事件（看了哪些頁面與股票、按了哪些按鈕、回測、被公開版擋住的功能、網頁錯誤），用瀏覽器裡的隨機編號區分訪客；IP 只存每天換鹽的雜湊，隔天就對不起來、也還原不回 IP；不記持股、策略內容與輸入的文字（搜尋字除外）；瀏覽器開「不要追蹤」或 GPC 就不送；保留 180 天，不送給任何第三方。自己電腦上用的本機版完全不記、也不會連到任何統計服務。看報表：`python tools/analytics_report.py --days 7`（加 `--out 報表.md` 存檔、`--csv events.csv` 匯出給 Excel）。
+
 **加入主畫面（PWA）**：用 `localhost` 或 HTTPS（例如 Tailscale serve）開啟時，手機瀏覽器選單的「加入主畫面」會變成一個 App 圖示，全螢幕開啟。iPhone 用 Safari 的「分享 → 加入主畫面」。
 
 **密碼**：`--password`（或環境變數 `TWSTOCK_PASSWORD`）設定後，除了本機直接連線，其他連線都要輸入密碼（帳號隨意）。

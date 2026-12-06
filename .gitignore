@@ -33,3 +33,10 @@ PROMO.md
 __pycache__/
 share.json
 paper_ai_s.json
+
+# 公開站／分享連結的使用統計（訪客資料，不要上傳）
+analytics/
+analytics_report*.md
+
+# 給期交所的信件草稿
+TAIFEX_*.md

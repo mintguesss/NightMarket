@@ -3908,6 +3908,54 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def parse_request(self):
+        self._t0 = time.time()
+        return super().parse_request()
+
+    def _client_ip(self):
+        ip = self.client_address[0]
+        fwd = self.headers.get("X-Forwarded-For") if self.headers else None
+        if ip in ("127.0.0.1", "::1") and fwd:  # 經過 tailscale funnel 等反向代理：取代理最後加上的那個
+            ip = fwd.split(",")[-1].strip() or ip
+        return ip
+
+    def log_request(self, code="-", size="-"):
+        """分享連結與公開版的請求記到使用統計（本機自己用的不記）"""
+        if not (self.is_share and _ana["on"]):
+            return
+        try:
+            u = urllib.parse.urlparse(self.path)
+            st = int(getattr(code, "value", code))
+            page = u.path in ("/", "/index.html")
+            if not page and not u.path.startswith("/api/"):
+                return  # 靜態檔不記
+            if u.path in ANA_POLL and st < 400:
+                return ana_count(u.path, st)
+            q = urllib.parse.parse_qs(u.query)
+            rec = {"t": int(time.time()), "mode": "pub" if isinstance(self, PublicHandler) else "share", "ip": _ana_ip(self._client_ip()),
+                   "m": self.command, "p": u.path, "s": st, "ms": int((time.time() - getattr(self, "_t0", time.time())) * 1000),
+                   "ua": _ana_ua(self.headers.get("User-Agent"))}
+            qq = {k: q[k][0][:40] for k in ANA_KEEP_Q if k in q}
+            if "codes" in q:
+                qq["n"] = len(q["codes"][0].split(","))
+            if qq:
+                rec["q"] = qq
+            if page:
+                ref = self.headers.get("Referer") or ""
+                host = urllib.parse.urlparse(ref).hostname or ""
+                if host and host != (self.headers.get("Host") or "").split(":")[0]:
+                    rec["ref"] = host[:60]
+                rec["lang"] = (self.headers.get("Accept-Language") or "")[:5]
+            ana_put("req", rec)
+        except Exception:
+            pass
+
+    def _track(self, body):
+        if self.is_share and _ana["on"] and _pub_rl.allow(("track", self._client_ip()), 30):
+            ana_events(self, body)
+        self.send_response(204)
+        self.end_headers()
+
     def _direct_local(self):
         return self.client_address[0] in ("127.0.0.1", "::1") and not self.headers.get("X-Forwarded-For")
 
@@ -4076,6 +4124,8 @@ class Handler(SimpleHTTPRequestHandler):
             if n > 2_000_000:
                 return self.send_json({"ok": False, "msg": "資料太大"}, 413)
             body = json.loads(self.rfile.read(n) or b"{}")
+            if u.path == "/api/track":
+                return self._track(body if isinstance(body, dict) else {})
             if u.path == "/api/strategies":
                 self.send_json(strategy_upsert(body))
             elif u.path == "/api/strategies/delete":
@@ -4231,7 +4281,7 @@ class ShareHandler(Handler):
             # 網址列一律帶著密鑰，加書籤、加入主畫面、換瀏覽器開都不會掉；manifest 也帶密鑰，主畫面圖示的起始網址才會有
             html = open(os.path.join(ROOT, "web", "index.html"), encoding="utf-8").read()
             html = html.replace('href="manifest.webmanifest"', f'href="manifest.webmanifest?k={tok}"', 1)
-            fix = ("<script>(function(){var p=new URLSearchParams(location.search);if(p.get('k')!==%s){p.set('k',%s);"
+            fix = ("<script>window.NM_TRACK=1;(function(){var p=new URLSearchParams(location.search);if(p.get('k')!==%s){p.set('k',%s);"
                    "history.replaceState(null,'',location.pathname+'?'+p+location.hash);}})();</script>") % (json.dumps(tok), json.dumps(tok))
             html = html.replace("</head>", fix + "</head>", 1)
             return self._send_text(html, "text/html; charset=utf-8")
@@ -4244,6 +4294,128 @@ class ShareHandler(Handler):
     def do_POST(self):
         self._set_cookie = None
         return super().do_POST()
+
+
+# ---------------- 使用統計（只記分享連結與公開體驗版的訪客；自己用的本機版不記） ----------------
+# 存在 資料夾/analytics/：req-日期.jsonl（伺服器收到的請求）、ev-日期.jsonl（網頁送回的操作事件）、agg-日期.jsonl（報價輪詢等高頻請求只記次數）。
+# IP 只存「每天換一次鹽的雜湊」，隔天就對不起來、也還原不回 IP；保留 180 天。分析用 tools/analytics_report.py。
+ANA_KEEP_DAYS = 180
+ANA_POLL = {"/api/quote", "/api/spark", "/api/futures", "/api/book", "/api/strategy/events", "/api/ping", "/api/cderiv", "/api/track", "/api/paper"}
+ANA_KEEP_Q = ("code", "mkt", "interval", "range", "u", "exp", "q", "days", "date", "acct")
+ANA_BOTS = (("facebookexternalhit", "facebook"), ("meta-external", "meta"), ("twitterbot", "x"), ("linespider", "line"), ("telegrambot", "telegram"), ("discordbot", "discord"),
+            ("slackbot", "slack"), ("whatsapp", "whatsapp"), ("googlebot", "google"), ("bingbot", "bing"), ("applebot", "apple"),
+            ("bot", "other"), ("crawler", "other"), ("spider", "other"), ("curl/", "script"), ("python", "script"), ("wget", "script"),
+            ("go-http", "script"), ("headless", "script"))
+ANA_EV_RE = re.compile(r"^[a-z][a-z0-9_.]{0,31}$")
+ANA_ID_RE = re.compile(r"^[a-z0-9]{6,24}$")
+_ana = {"q": [], "agg": {}, "lock": threading.Lock(), "salt": ("", b""), "on": False}
+
+
+def _ana_day(t=None):
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def _ana_ip(ip):
+    d = _ana_day()
+    with _ana["lock"]:
+        if _ana["salt"][0] != d:
+            _ana["salt"] = (d, os.urandom(16))  # 只放記憶體：隔天換新、重開也換新
+        salt = _ana["salt"][1]
+    return hmac.new(salt, (ip or "").encode(), "sha256").hexdigest()[:12]
+
+
+def _ana_ua(ua):
+    u = (ua or "").lower()
+    for k, name in ANA_BOTS:
+        if k in u:
+            return "bot:" + name
+    dev = "tablet" if ("ipad" in u or ("android" in u and "mobile" not in u)) else "mobile" if ("mobi" in u or "iphone" in u or "android" in u) else "desktop"
+    br = ("threads" if "barcelona" in u else "line" if " line/" in u else "fb" if ("fban" in u or "fbav" in u) else "ig" if "instagram" in u else "edge" if "edg/" in u
+          else "samsung" if "samsungbrowser" in u else "chrome" if ("chrome/" in u or "crios" in u) else "firefox" if ("firefox" in u or "fxios" in u)
+          else "safari" if "safari" in u else "other")
+    os_ = "ios" if ("iphone" in u or "ipad" in u) else "android" if "android" in u else "windows" if "windows" in u else "mac" if "mac os" in u else "linux" if "linux" in u else "other"
+    return f"{dev}/{os_}/{br}"
+
+
+def ana_put(kind, rec):
+    if not _ana["on"]:
+        return
+    with _ana["lock"]:
+        if len(_ana["q"]) < 20000:  # 寫不及時寧可丟，不要吃光記憶體
+            _ana["q"].append((kind, rec))
+
+
+def ana_count(path, status):
+    if not _ana["on"]:
+        return
+    k = (time.strftime("%Y-%m-%d %H", time.localtime()), path, status // 100)
+    with _ana["lock"]:
+        _ana["agg"][k] = _ana["agg"].get(k, 0) + 1
+
+
+def _ana_writer():
+    d = os.path.join(DATA_DIR, "analytics")
+    os.makedirs(d, exist_ok=True)
+    last_agg, last_clean = time.time(), 0
+    while True:
+        time.sleep(5)
+        try:
+            with _ana["lock"]:
+                q, _ana["q"] = _ana["q"], []
+                agg = None
+                if time.time() - last_agg >= 600 and _ana["agg"]:
+                    agg, _ana["agg"] = _ana["agg"], {}
+            if agg:
+                last_agg = time.time()
+                for (hour, path, sc), n in agg.items():
+                    q.append(("agg", {"t": int(time.time()), "hour": hour, "p": path, "sc": sc, "n": n}))
+            files = {}
+            for kind, rec in q:
+                files.setdefault(f"{kind}-{_ana_day(rec.get('t'))}.jsonl", []).append(json.dumps(rec, ensure_ascii=False, separators=(",", ":")))
+            for name, lines in files.items():
+                with open(os.path.join(d, name), "a", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+            if time.time() - last_clean > 86400:  # 每天清一次舊檔
+                last_clean = time.time()
+                cut = _ana_day(time.time() - ANA_KEEP_DAYS * 86400)
+                for name in os.listdir(d):
+                    m = re.match(r"^(req|ev|agg)-(\d{4}-\d{2}-\d{2})\.jsonl$", name)
+                    if m and m.group(2) < cut:
+                        os.remove(os.path.join(d, name))
+        except Exception as e:
+            print("analytics:", e, file=sys.stderr)
+
+
+def ana_start():
+    if not _ana["on"]:
+        _ana["on"] = True
+        threading.Thread(target=_ana_writer, daemon=True).start()
+
+
+def _ana_clip(v, n=120):
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, (int, float)):
+        return v if abs(v) < 1e12 else None
+    return str(v)[:n]
+
+
+def ana_events(h, body):
+    """網頁送回來的操作事件（track.js）：只收白名單格式，字串都截短"""
+    vid, sid, ev = body.get("vid"), body.get("sid"), body.get("ev")
+    if not (isinstance(vid, str) and ANA_ID_RE.match(vid) and isinstance(sid, str) and ANA_ID_RE.match(sid) and isinstance(ev, list)):
+        return False
+    base = {"vid": vid, "sid": sid, "ip": _ana_ip(h._client_ip()), "ua": _ana_ua(h.headers.get("User-Agent")),
+            "mode": "pub" if isinstance(h, PublicHandler) else "share"}
+    now = int(time.time())
+    for e in ev[:50]:
+        if not isinstance(e, dict) or not isinstance(e.get("e"), str) or not ANA_EV_RE.match(e["e"]):
+            continue
+        p = e.get("p") if isinstance(e.get("p"), dict) else {}
+        p = {str(k)[:16]: _ana_clip(v) for k, v in list(p.items())[:16] if isinstance(v, (str, int, float, bool)) or v is None}
+        ct = e.get("t") if isinstance(e.get("t"), (int, float)) else None
+        ana_put("ev", {"t": now, "ct": int(ct) if ct else None, **base, "e": e["e"], "v": _ana_clip(e.get("v"), 16), "m": _ana_clip(e.get("m"), 8), "p": p})
+    return True
 
 
 # ---------------- 公開體驗版 ----------------
@@ -4343,13 +4515,6 @@ class PublicHandler(Handler):
     def _authorized(self):
         return True
 
-    def _client_ip(self):
-        ip = self.client_address[0]
-        fwd = self.headers.get("X-Forwarded-For")
-        if ip in ("127.0.0.1", "::1") and fwd:  # 經過 tailscale funnel 等反向代理：取代理最後加上的那個
-            ip = fwd.split(",")[-1].strip() or ip
-        return ip
-
     def _limited(self, kind):
         if _pub_rl.allow((kind, self._client_ip()), PUB_LIMIT[kind]):
             return False
@@ -4410,6 +4575,13 @@ class PublicHandler(Handler):
         if not self._guard(post=True):
             return
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/track":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}") if 0 <= n <= 16 * 1024 else {}
+            except Exception:
+                body = {}
+            return self._track(body if isinstance(body, dict) else {})
         if u.path not in PUB_POST_HEAVY:
             return self.send_json({"ok": False, "error": PUB_MSG, "msg": PUB_MSG, "public": True}, 403)
         if self._limited("api") or self._limited("heavy"):
@@ -4480,7 +4652,9 @@ class _Server(ThreadingHTTPServer):
 
 def start(port=PORT, host=None, share_port=0, share_url="", public_port=0, public_url=""):
     os.makedirs(DATA_DIR, exist_ok=True)
-    merged = bool(public_port and public_port == share_port)  # 同一個 port：有密鑰走分享版、沒有走公開版
+    merged = bool(public_port and public_port == share_port)
+    if public_port or share_port:
+        ana_start()  # 同一個 port：有密鑰走分享版、沒有走公開版
     if public_port:
         PUBLIC.update(port=public_port, url=public_url or (share_url if merged else ""))
         if not merged:

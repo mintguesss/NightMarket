@@ -112,7 +112,8 @@ function pubBlock() { toast('公開體驗版不能用這個功能，請下載免
 function downloadPanel() {
   openModal('下載免費完整版', `<div class="hint">你現在用的是<b>公開體驗版</b>：不用註冊，看盤、即時報價、AI 選股、策略回測都能用。下載完整版（免費、開源）另外還有：</div>
     <ul class="dl-list"><li>策略觸發時推播到 Telegram／Discord（台指期、小台、微台夜盤也會推）</li><li>模擬下單、自己的模擬倉</li><li>持股記帳：多幣別換算台幣、再平衡試算</li><li>策略存在自己電腦、盤中每分鐘自動檢查</li></ul>
-    <div class="hint">Windows 下載 .exe 雙擊就能用；macOS、Linux 用 Python 啟動，不用裝任何套件。資料都存在你自己的電腦。</div>`,
+    <div class="hint">Windows 下載 .exe 雙擊就能用；macOS、Linux 用 Python 啟動，不用裝任何套件。資料都存在你自己的電腦。</div>
+    <div class="hint" style="opacity:.7">本站會記錄匿名使用統計（隨機訪客編號、看了哪些頁面與按鈕），只用來改善功能，不含個資、不給第三方；瀏覽器開啟「不要追蹤」就不記。</div>`,
     [{ label: '關閉' }, { label: '前往下載', act: () => { window.open(DL_URL, '_blank', 'noopener'); } }]);
 }
 const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'down' : 'flat');
